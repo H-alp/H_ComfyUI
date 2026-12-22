@@ -1,0 +1,16 @@
+# 安装残留 / 编译缓存
+__pycache__/
+*.pyc
+*.pyo
+
+# 内部开发资料（不进对外仓库）
+.workdocs/
+.workbuddy/
+AGENTS.md
+*.bak
+*.whl
+*.miora
+
+# 用户资产（按现状保留在磁盘，是否随 GitHub 发布由用户逐项决定）
+workflows/
+models/
