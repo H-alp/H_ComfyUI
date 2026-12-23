@@ -106,6 +106,8 @@ from .h_histogram_analysis import NODE_CLASS_MAPPINGS as _H_HISTOGRAM, NODE_DISP
 # 自研：波形图 / 矢量图分析（对标 WAS Image Waveform / Vectorscope，节点内嵌示波器）
 from .h_waveform_analysis import NODE_CLASS_MAPPINGS as _H_WAVEFORM, NODE_DISPLAY_NAME_MAPPINGS as _H_WAVEFORM_N
 from .h_vectorscope_analysis import NODE_CLASS_MAPPINGS as _H_VECTORSCOPE, NODE_DISPLAY_NAME_MAPPINGS as _H_VECTORSCOPE_N
+# 自研：Sigma 重采样（从已有 sigma 推演不同采样步数的候选调度）
+from .sigma_resample import NODE_CLASS_MAPPINGS as _SIGMA_RESAMPLE, NODE_DISPLAY_NAME_MAPPINGS as _SIGMA_RESAMPLE_N
 
 NODE_CLASS_MAPPINGS = {}
 NODE_DISPLAY_NAME_MAPPINGS = {}
@@ -150,7 +152,8 @@ for _m, _n in ((_CROP, _CROP_N), (_INPAINT, _INPAINT_N), (_OUTPAINT, _OUTPAINT_N
                (_H_BATCHPAD, _H_BATCHPAD_N), (_H_COLOR, _H_COLOR_N),
                (_H_COLOR_CORRECT, _H_COLOR_CORRECT_N), (_H_CURVE_GRADE, _H_CURVE_GRADE_N),
                (_H_HISTOGRAM, _H_HISTOGRAM_N),
-               (_H_WAVEFORM, _H_WAVEFORM_N), (_H_VECTORSCOPE, _H_VECTORSCOPE_N)):
+               (_H_WAVEFORM, _H_WAVEFORM_N), (_H_VECTORSCOPE, _H_VECTORSCOPE_N),
+               (_SIGMA_RESAMPLE, _SIGMA_RESAMPLE_N)):
     NODE_CLASS_MAPPINGS.update(_m)
     NODE_DISPLAY_NAME_MAPPINGS.update(_n)
 

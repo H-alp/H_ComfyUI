@@ -2,6 +2,20 @@
 
 自用 ComfyUI 插件备份仓库，并把常用第三方节点收拢或改造到一起，避免安装大量插件。
 
+## 版本
+
+### v1.7.0
+
+- 新增 `H_SigmaResample`（Sigma 重采样 · 步数推演）：从已有 sigma 序列推演不同步数的候选调度，节点内折线图显示各步 σ 数值；支持 pchip 保形插值、linear 折线、karras 幂律与 manual 手工模式，手工模式可点击加点、拖动改值与位置、右键删点，手工点以黄色标出，输出 SIGMAS 可直接接 `Sampler Custom Advanced`
+- `H_Inpaint_Crop` / `H_Painter` 画板新增快捷键：按住 Shift + 左键左右拖动调整画笔大小（左缩小、右放大）；`H_Painter` 拖动时圆形光标实时显示笔刷范围与当前像素值
+- `H_Image_Crop` 切换尺寸模式时实时刷新最终尺寸
+
+### v1.6.0
+
+- 新增 `H_WaveformAnalysis`（波形图分析）与 `H_VectorscopeAnalysis`（矢量图分析）：节点内嵌画布、实时刷新、从输入图真实预览，矢量图锁定 1:1 正方形
+- `H_CurveGrade` 曲线调色新增通道链接开关与输出直方图即时预测；`H_HistogramAnalysis` 补 Y 亮度通道
+- `H_Save_Image (path)` 追加 WebP 输出，可调 quality 与无损模式（零元数据）
+
 ## 安装
 
 找到你的comfyui目录，桌面版通常在
@@ -38,8 +52,8 @@ python.exe  -s -m pip install llama_cpp_python-0.4.3+cu130-cp313-cp313-win_amd64
 
 | 节点名              | 说明                                            |
 | ---------------- | --------------------------------------------- |
-| H_Image_Crop     | 按比例/像素裁剪图片，节点内嵌画板，接图即裁                        |
-| H_Inpaint_Crop   | 局部重绘裁剪，内嵌蒙版画板，根据画笔裁剪，裁剪可手动调整                  |
+| H_Image_Crop     | 按比例/像素裁剪图片，节点内嵌画板，接图即裁，切换尺寸模式实时更新最终尺寸       |
+| H_Inpaint_Crop   | 局部重绘裁剪，内嵌蒙版画板，根据画笔裁剪，裁剪可手动调整；Shift + 左右拖动调画笔大小 |
 | H_Inpaint_Stitch | 把重绘结果贴回原图，支持校色                                |
 | H_Image_Uncrop   | 按原始尺寸还原外补/裁剪图，同样支持校色                          |
 | 外扩画布（可视化）        | 外补画布可视化版，节点内随意扩图                              |
@@ -65,7 +79,7 @@ python.exe  -s -m pip install llama_cpp_python-0.4.3+cu130-cp313-cp313-win_amd64
 | 图像序列插入/删除帧          | 在图像组里插入或删除帧                                                                                                       |
 | 图片文件夹计数             | 统计文件夹图片张数                                                                                                         |
 | 图像对比                | A/B 两图叠加，鼠标推拉滑杆对比；A/B 输出口原样透传，可继续接下游                                                                              |
-| H_Painter           | 节点内嵌标注画板，可画标记也可画蒙版                                                                                                |
+| H_Painter           | 节点内嵌标注画板，可画标记也可画蒙版；Shift + 左右拖动调画笔大小                                                                        |
 
 ### 🎭 蒙版（HXD/🎭 Mask）
 
@@ -142,6 +156,7 @@ python.exe  -s -m pip install llama_cpp_python-0.4.3+cu130-cp313-cp313-win_amd64
 | H_Backdrop                         | 画板背景填写说明与画布整理                                    |
 | 模型预览覆盖（实时画板）                       | 采样时抓每步潜变量成实时画板，可选 tiny VAE 真实解码；含隐藏帧出口           |
 | 获取预览帧（每步 IMAGE）                    | 采样后取出逐帧预览序列（噪点→各步→最终图），输出 IMAGE batch            |
+| H_SigmaResample                       | Sigma 重采样（步数推演）：节点内折线与数值图表，支持 pchip/linear/karras/manual 模式与手工加点编辑 |
 
 **H_Backdrop**
 ![H_Backdrop](./assets/image03.png)

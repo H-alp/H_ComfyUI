@@ -208,6 +208,13 @@ export function ctxDragValue(base, delta, handle) {
     ? base - delta : base + delta;
   return Math.max(0, Math.round(out));
 }
+/** Shift + 左键水平拖动调笔刷：向左缩小、向右放大，夹到 [2,160] 整数。 */
+export function brushSizeFromShiftDrag(base, deltaX, min = 2, max = 160) {
+  const start = Number(base);
+  const b = Number.isFinite(start) ? start : 28;
+  const d = Number(deltaX) || 0;
+  return Math.max(min, Math.min(max, Math.round(b + d)));
+}
 const SIZE_MODE_LABELS = {
   "保持比例(长边)": "keep", "强制尺寸(方形)": "force", "自由(仅取整)": "free",
 };
@@ -381,6 +388,7 @@ function createPreview(node) {
   const eraseBtn = button("橡皮", "右键也可临时擦除"); eraseBtn.dataset.tool = "erase";
   const brushLabel = document.createElement("span"); brushLabel.textContent = "笔刷";
   const brush = document.createElement("input"); brush.type = "range"; brush.min = "2"; brush.max = "160"; brush.value = "28";
+  brush.title = "Shift + 左键在画布上左右拖动可直接调笔刷大小";
   const brushSize = document.createElement("span"); brushSize.textContent = "28"; brushSize.style.fontSize = "10px";
   const zout = button("−", "缩小"); const fit = button("适应", "复位缩放"); const zin = button("+", "放大");
   const clear = button("清除", "清空蒙版"); const invert = button("反相", "黑白反转"); const fallback = button("回退上游", "清空路径，使用上游 MASK");
@@ -483,7 +491,8 @@ function createPreview(node) {
     root, viewport, canvas, widget: domWidget, bar, status, maskWidget: widget,
     img: null, iw: 0, ih: 0, zoom: 1, panX: 0, panY: 0,
     brush: 28, tool: "paint", hover: null, hoverHandle: null, drawing: false, panning: false,
-    space: false, inside: false, last: null, lastPan: null,
+    space: false, shift: false, inside: false, last: null, lastPan: null,
+    brushDrag: null, lastStage: null,
     maskCanvas: null, mctx: null, tintCanvas: null, tctx: null, dirtyTint: true,
     hasDrawn: false, // 只有真正涂过才显示红色；加载旧文件也会置 true
     disposed: false, loaderKey: "", upstreamPreviewUrl: null, submitting: false,
@@ -762,11 +771,18 @@ function createPreview(node) {
   // 光标必须同时写在 viewport 与 canvas 上：canvas 覆盖整个视口且位于最上层，
   // 只写父级会被 canvas 自身的 cursor 规则吞掉（见 CSS 注释）。
   function applyCursor(handle, e) {
-    const cur = ctxHandleCursor(handle);
+    const cur = ((state.shift && state.inside) || state.brushDrag) ? "ew-resize" : ctxHandleCursor(handle);
     viewport.style.cursor = cur;
     canvas.style.cursor = cur;
     state.hoverHandle = handle || null;
     if (e) state.hover = srcPos(e);
+  }
+  function setBrush(v) {
+    const n = brushSizeFromShiftDrag(v, 0);
+    state.brush = n;
+    brush.value = String(n);
+    brushSize.textContent = String(n);
+    draw();
   }
   function paintSegment(a, b, erase) {
     const m = state.mctx;
@@ -787,6 +803,14 @@ function createPreview(node) {
     if (e.button === 1 || (e.button === 0 && state.space)) {
       e.preventDefault(); state.panning = true; state.lastPan = { x: e.clientX, y: e.clientY };
       viewport.setPointerCapture?.(e.pointerId); return;
+    }
+    // Shift + 左键：按住左右拖动直接调笔刷（左缩小 / 右放大），优先于裁切框把手与绘制。
+    if (e.button === 0 && (e.shiftKey || state.shift)) {
+      e.preventDefault();
+      applyCursor(null, e);
+      state.brushDrag = { startX: e.clientX, base: state.brush };
+      viewport.setPointerCapture?.(e.pointerId);
+      return;
     }
     if (!state.img || (e.button !== 0 && e.button !== 2)) return;
     e.preventDefault();
@@ -814,8 +838,13 @@ function createPreview(node) {
       state.panX += e.clientX - state.lastPan.x; state.panY += e.clientY - state.lastPan.y;
       state.lastPan = { x: e.clientX, y: e.clientY }; draw(); return;
     }
+    if (state.brushDrag) {
+      const d = state.brushDrag;
+      setBrush(brushSizeFromShiftDrag(d.base, e.clientX - d.startX));
+      return;
+    }
     if (!state.img) return;
-    const p = srcPos(e); state.hover = p;
+    const p = srcPos(e); state.hover = p; state.lastStage = stagePos(e);
     // 拖动把手改上下文：位移换算成源图像素，写回对应 ctx_* widget
     if (state.ctxDrag) {
       const d = state.ctxDrag;
@@ -849,6 +878,14 @@ function createPreview(node) {
   const finish = (e) => {
     e?.stopPropagation?.();
     if (state.drawing) { state.drawing = false; state.last = null; scheduleSubmit(); }
+    if (state.brushDrag) {
+      state.brushDrag = null;
+      if (e) {
+        const sp = stagePos(e), rect = regionStageRect();
+        applyCursor(rect ? hitCtxHandle(sp.x, sp.y, rect.x, rect.y, rect.w, rect.h) : null, e);
+      }
+      node.setDirtyCanvas?.(true, true);
+    }
     if (state.ctxDrag) {
       state.ctxDrag = null;
       // 松手后按当前位置重算光标：仍在把手上保持 resize，离开则回画笔准星。
@@ -863,8 +900,11 @@ function createPreview(node) {
   };
   viewport.addEventListener("pointerup", finish);
   viewport.addEventListener("pointercancel", finish);
-  viewport.addEventListener("pointerenter", () => { state.inside = true; });
+  viewport.addEventListener("pointerenter", (e) => {
+    state.inside = true; state.shift = !!e.shiftKey; applyCursor(state.hoverHandle);
+  });
   viewport.addEventListener("pointerleave", () => {
+    if (state.brushDrag) return;
     state.inside = false; state.hover = null; applyCursor(null); draw();
   });
   viewport.addEventListener("contextmenu", (e) => { e.preventDefault(); e.stopPropagation(); });
@@ -879,9 +919,25 @@ function createPreview(node) {
     state.panY = p.y - sy * v.scale - (canvas.height - state.ih * v.scale) / 2;
     draw();
   }, { passive: false });
-  const onKeyDown = (e) => { if (e.code === "Space" && state.inside) { e.preventDefault(); state.space = true; } };
-  const onKeyUp = (e) => { if (e.code === "Space") state.space = false; };
+  const isShift = (e) => e.key === "Shift" || e.code === "ShiftLeft" || e.code === "ShiftRight";
+  const onKeyDown = (e) => {
+    if (e.code === "Space" && state.inside) { e.preventDefault(); state.space = true; }
+    if (isShift(e) && state.inside) { state.shift = true; applyCursor(state.hoverHandle); }
+  };
+  const onKeyUp = (e) => {
+    if (e.code === "Space") state.space = false;
+    if (isShift(e)) {
+      state.shift = false;
+      const rect = regionStageRect(), sp = state.lastStage;
+      applyCursor(sp && rect ? hitCtxHandle(sp.x, sp.y, rect.x, rect.y, rect.w, rect.h) : null);
+    }
+  };
+  const onBlur = () => {
+    state.shift = false; state.space = false;
+    if (!state.brushDrag) applyCursor(state.hoverHandle);
+  };
   document.addEventListener("keydown", onKeyDown); document.addEventListener("keyup", onKeyUp);
+  window.addEventListener("blur", onBlur);
 
   /* 动作按钮一律用 click：pointerdown 会被 DOM widget overlay 在 capture 阶段
      拦截/转发给画布，双渲染器下按钮会失灵。pointerdown 只用于阻止拖动节点。 */
@@ -948,9 +1004,7 @@ function createPreview(node) {
     btn.addEventListener("click", (e) => { e.stopPropagation(); fn(); });
   }
   brush.addEventListener("pointerdown", (e) => e.stopPropagation());
-  brush.addEventListener("input", () => {
-    state.brush = Number(brush.value) || 28; brushSize.textContent = String(state.brush); draw();
-  });
+  brush.addEventListener("input", () => setBrush(brush.value));
 
   paintBtn.classList.add("on");
   // 参数 widget 变化立即重绘标线：draw() 内按参数签名只重算 region，不重扫蒙版像素。
@@ -980,6 +1034,7 @@ function createPreview(node) {
     state.resizeObserver?.disconnect();
     for (const { gw, orig, wrapped } of guideHooks) if (gw.callback === wrapped) gw.callback = orig;
     document.removeEventListener("keydown", onKeyDown); document.removeEventListener("keyup", onKeyUp);
+    window.removeEventListener("blur", onBlur);
     root.remove(); canvas.width = canvas.height = 0;
     return originalRemoved?.apply(this, arguments);
   };

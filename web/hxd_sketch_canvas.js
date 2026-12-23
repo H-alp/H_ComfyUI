@@ -42,6 +42,13 @@ const TOOLS = [
 const MARK_TYPES = ["box", "ellipse", "pen", "arrow", "text"];
 const PAINT_TOOL_IDS = new Set(["pen", "erase"]);
 const MAX_MARKS = 64;
+/** Shift + 左键水平拖动调笔刷：向左缩小、向右放大，夹到 [2,120] 整数（与 InpaintCrop 同公式）。 */
+export function brushSizeFromShiftDrag(base, deltaX, min = 2, max = 120) {
+  const start = Number(base);
+  const b = Number.isFinite(start) ? start : BRUSH_PRESETS.M;
+  const d = Number(deltaX) || 0;
+  return Math.max(min, Math.min(max, Math.round(b + d)));
+}
 // 蒙版离屏画布上限：超过此尺寸按缩放比绘制（笔迹仍按归一化坐标存，导出的 mask 与目标图同尺寸）
 const MASK_EXPORT_MAX = 2048;
 // 十六进制 -> {r,g,b}（列表行颜色调节：把任意色吸附回语义色名，保 "red box" 提示词语义）
@@ -339,6 +346,15 @@ const CSS = `
   display:none;box-shadow:0 0 0 1px rgba(0,0,0,.75), inset 0 0 0 1px rgba(0,0,0,.45);}
 .hxd-sk-brush-cursor.on{display:block;}
 .hxd-sk-viewport.hxd-sk-brush-on canvas{cursor:none;}
+/* 顺序在后：Shift 期间即使圆形光标可见，原生光标仍显示 ew-resize 提示左右拖动 */
+.hxd-sk-viewport.hxd-sk-shift canvas{cursor:ew-resize;}
+/* Shift 调大小时圆形保留并高亮，直径随 brushSize 实时变化，下方挂当前 px 数值 */
+.hxd-sk-brush-cursor.resizing{border:2px dashed #ffd24a;
+  box-shadow:0 0 0 1px rgba(0,0,0,.85), inset 0 0 0 1px rgba(0,0,0,.35);}
+.hxd-sk-brush-cursor.resizing::after{content:attr(data-size) " px";position:absolute;
+  left:50%;top:100%;transform:translateX(-50%);margin-top:4px;padding:1px 4px;border-radius:3px;
+  background:rgba(20,22,28,.92);color:#ffd24a;border:1px solid #ffd24a;
+  font:10px system-ui,sans-serif;white-space:nowrap;}
 /* 标注列表：照 H_layoutBBox 的行式样式——每行自带颜色调节 + 提示词输入 */
 .hxd-sk-list{display:flex;flex-direction:column;gap:3px;overflow-y:auto;flex:0 0 auto;
   max-height:132px;padding-top:4px;}
@@ -442,7 +458,7 @@ function createPreview(node) {
     disposed: false, loaderKey: "", upstreamPreviewUrl: null,
     view: { scale: 1, ox: 0, oy: 0 },
     // 像素蒙版层（无 mode；paintbar 常驻；source 恒 union）
-    brushSize: BRUSH_PRESETS.M, hardness: 100,
+    brushSize: BRUSH_PRESETS.M, hardness: 100, shift: false, brushDrag: null,
     // 顶层 blur 优先；老 state 无顶层字段时回退 paint.blur（滑杆显示不漂移）
     blurRadius: Math.max(0, Math.min(32, Number(saved.blur ?? saved.paint?.blur ?? 0) || 0)),
     fillHoles: false,
@@ -500,7 +516,15 @@ function createPreview(node) {
     wrap.append(input, pv); paintbar.append(wrap);
     return { input, pv, fmt };
   }
-  const sizeSlider = mkSlider("画笔", 2, 120, state.brushSize, 1, (v) => { state.brushSize = v; updateBrushCursor(); });
+  const sizeSlider = mkSlider("画笔", 2, 120, state.brushSize, 1, (v) => setBrushSize(v));
+  sizeSlider.input.title = "Shift + 左键在画布上左右拖动可直接调笔刷大小";
+  function setBrushSize(v) {
+    const n = Math.max(2, Math.min(120, Math.round(Number(v) || BRUSH_PRESETS.M)));
+    state.brushSize = n;
+    sizeSlider.input.value = String(n);
+    sizeSlider.pv.textContent = String(n);
+    updateBrushCursor();
+  }
   const hardSlider = mkSlider("硬度", 0, 100, state.hardness, 1, (v) => { state.hardness = v; }, (v) => v + "%");
   // 模糊/补洞是后端参数：改完必须写回 SketchState，并提示用户重新运行工作流才生效。
   // 之前 maskDirty=false 时 commit 会丢掉已有 paint，导致界面显示 0 但执行仍用旧 blur。
@@ -998,13 +1022,18 @@ function createPreview(node) {
     return Math.max(4, state.brushSize * (state.view.scale || 1));
   }
   function updateBrushCursor() {
+    const shifting = !!(state.shift || state.brushDrag);
+    viewport.classList.toggle("hxd-sk-shift", shifting);
+    // Shift 调大小时圆形光标不隐藏：随 brushSize 实时缩放，用户能看到真实笔刷范围
     const on = PAINT_TOOL_IDS.has(state.tool) && !!state.image && !!state.cursorInside;
     brushCursor.classList.toggle("on", on);
+    brushCursor.classList.toggle("resizing", on && shifting);
     viewport.classList.toggle("hxd-sk-brush-on", on);
     if (!on) return;
     const d = paintCursorDiameter();
     brushCursor.style.width = `${d}px`;
     brushCursor.style.height = `${d}px`;
+    if (shifting) brushCursor.dataset.size = String(state.brushSize);
   }
 
   /* ---- 画标注（事件全部限制在 viewport 内，不干扰画布拖节点） ---- */
@@ -1022,7 +1051,8 @@ function createPreview(node) {
     brushCursor.style.top = `${p.y}px`;
   }
   viewport.addEventListener("pointerenter", (e) => {
-    state.cursorInside = true; positionBrushCursor(e); updateBrushCursor();
+    state.cursorInside = true; state.shift = !!e.shiftKey;
+    positionBrushCursor(e); updateBrushCursor();
   });
   viewport.addEventListener("pointerleave", () => {
     state.cursorInside = false; updateBrushCursor();
@@ -1063,6 +1093,14 @@ function createPreview(node) {
     }
     if (e.button !== 0) return;
     e.preventDefault();
+    // Shift + 左键水平拖动调画笔大小：向左缩小、向右放大，优先级高于落笔与标注。
+    if (e.shiftKey || state.shift) {
+      state.brushDrag = { base: state.brushSize, startX: e.clientX };
+      viewport.setPointerCapture?.(e.pointerId);
+      updateBrushCursor();
+      status.textContent = "Shift + 左右拖动调画笔大小（左缩小 / 右放大）";
+      return;
+    }
     const p = normPos(e);
     // 选择/变换工具：命中已有标注 -> 选中并起变换；点空白 -> 取消选中。
     if (state.tool === "select") {
@@ -1111,6 +1149,11 @@ function createPreview(node) {
     // 加载时鼠标可能已在画板内（pointerenter 未触发），move 时一并置位以激活光标
     state.cursorInside = true;
     { positionBrushCursor(e); updateBrushCursor(); }
+    if (state.brushDrag) {
+      e.preventDefault();
+      setBrushSize(brushSizeFromShiftDrag(state.brushDrag.base, e.clientX - state.brushDrag.startX));
+      return;
+    }
     if (state.panning && state.lastPan) {
       state.panX += e.clientX - state.lastPan.x; state.panY += e.clientY - state.lastPan.y;
       state.lastPan = { x: e.clientX, y: e.clientY }; draw(); return;
@@ -1150,11 +1193,18 @@ function createPreview(node) {
   }
   viewport.addEventListener("pointerup", (e) => {
     e.stopPropagation();
+    if (state.brushDrag) {
+      state.brushDrag = null;
+      viewport.releasePointerCapture?.(e.pointerId);
+      updateBrushCursor(); draw();
+      return;
+    }
     if (state.transform) { finishTransform(); state.panning = false; state.lastPan = null; return; }
     finishPaint();
     finishMark(); state.panning = false; state.lastPan = null;
   });
   viewport.addEventListener("pointercancel", () => {
+    if (state.brushDrag) { state.brushDrag = null; updateBrushCursor(); draw(); return; }
     if (state.transform) { finishTransform(); state.panning = false; state.lastPan = null; return; }
     finishPaint();
     finishMark(); state.panning = false; state.lastPan = null;
@@ -1201,9 +1251,8 @@ function createPreview(node) {
     b.addEventListener("click", (e) => {
       e.stopPropagation(); state.w = b.dataset.w;
       // S/M/L/XL 同时设蒙版笔刷像素，并同步下方「画笔」滑杆
-      state.brushSize = BRUSH_PRESETS[state.w] ?? state.brushSize;
-      sizeSlider.input.value = state.brushSize; sizeSlider.pv.textContent = String(state.brushSize);
-      markTools(); draw(); updateBrushCursor();
+      setBrushSize(BRUSH_PRESETS[state.w] ?? state.brushSize);
+      markTools(); draw();
     });
   }
   for (const [btn, fn] of [
@@ -1313,6 +1362,13 @@ function createPreview(node) {
       status: (msg) => { status.textContent = msg; },
     });
   });
+  const onKeyDown = (e) => { if (e.key === "Shift") { state.shift = true; updateBrushCursor(); } };
+  const onKeyUp = (e) => { if (e.key === "Shift") { state.shift = false; state.brushDrag = null; updateBrushCursor(); } };
+  const onBlur = () => { state.shift = false; state.brushDrag = null; updateBrushCursor(); };
+  document.addEventListener("keydown", onKeyDown);
+  document.addEventListener("keyup", onKeyUp);
+  window.addEventListener("blur", onBlur);
+
   const originalConnections = node.onConnectionsChange;
   const originalRemoved = node.onRemoved;
   node.onConnectionsChange = function (type, index) {
@@ -1332,6 +1388,9 @@ function createPreview(node) {
     clearTimeout(state.hxd_preview_refresh_timer);
     state.unsubscribeLoader?.(); state.unwatchSource?.();
     state.resizeObserver?.disconnect();
+    document.removeEventListener("keydown", onKeyDown);
+    document.removeEventListener("keyup", onKeyUp);
+    window.removeEventListener("blur", onBlur);
     root.remove(); canvas.width = canvas.height = 0;
     return originalRemoved?.apply(this, arguments);
   };

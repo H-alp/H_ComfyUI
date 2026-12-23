@@ -380,6 +380,9 @@ function createPreview(node) {
       ctx.fillText("连接图像后自动显示并画框", cw / 2, ch / 2);
       status.textContent = "源：等待上游图像"; syncInputs(); return;
     }
+    // 与 InpaintCrop 的 syncCropGuides 一致：每次重绘都回读面板参数，
+    // 保证任何触发路径下最终尺寸标线都是最新值。
+    syncSizeModeFromWidgets();
     // 关键（与 InpaintCrop 一致）：每次重绘都按【当前画布尺寸】重算缩放，
     // 拉大窗口时画布变大 -> scale 跟着变大 -> 图像放大；不再在 setImage 时算死。
     const base = Math.min(cw / state.iw, ch / state.ih), s = base * state.zoom;
@@ -732,30 +735,48 @@ function createPreview(node) {
     requestAnimationFrame(() => syncFromWidgets());
     return result;
   };
+  // 面板改 size_mode / target / multiple 的统一处理：回读参数、联动画板选项、重绘最终尺寸。
+  function onSizeParamChange(name) {
+    if (state.writing) return;
+    syncSizeModeFromWidgets();
+    // 后端 multiple 反向同步画板吸附按钮高亮（None=1 无对应档位，保持原值）
+    if (name === "multiple") {
+      const snap = syncedSnap(state.multiple, state.snap);
+      if (snap !== state.snap) { state.snap = snap; markPills(snapBtns, snap); applySnap(); }
+    }
+    // 旧工作流遗留 size_mode=force 挂钩 1:1 比例；其余模式不动比例
+    if (name === "size_mode") {
+      const ratio = forceRatio(state.sizeMode);
+      if (ratio && ratio !== state.ratio) {
+        state.ratio = ratio; markPills(ratioBtns, ratio); applyRatio();
+      }
+    }
+    commit(); draw();
+  }
   const originalChanged = node.onWidgetChanged;
   node.onWidgetChanged = function (name) {
     const result = originalChanged?.apply(this, arguments);
     if (state.writing) return result;
     if (["x", "y", "width", "height"].includes(name)) syncFromWidgets();
     // 节点参数面板里改尺寸模式/目标/倍数 -> 画板同步标线
-    if (["size_mode", "target", "multiple"].includes(name)) {
-      syncSizeModeFromWidgets();
-      // 后端 multiple 反向同步画板吸附按钮高亮（None=1 无对应档位，保持原值）
-      if (name === "multiple") {
-        const snap = syncedSnap(state.multiple, state.snap);
-        if (snap !== state.snap) { state.snap = snap; markPills(snapBtns, snap); applySnap(); }
-      }
-      // 旧工作流遗留 size_mode=force 挂钩 1:1 比例；其余模式不动比例
-      if (name === "size_mode") {
-        const ratio = forceRatio(state.sizeMode);
-        if (ratio && ratio !== state.ratio) {
-          state.ratio = ratio; markPills(ratioBtns, ratio); applyRatio();
-        }
-      }
-      commit(); draw();
-    }
+    if (["size_mode", "target", "multiple"].includes(name)) onSizeParamChange(name);
     return result;
   };
+  // ComfyUI 1.59 / Nodes 2.0 面板改参数走 widget.callback 而非 node.onWidgetChanged；
+  // 与 InpaintCrop 的 GUIDE_WIDGETS 同款链式包装，保证最终尺寸实时刷新。
+  const SIZE_WIDGETS = new Set(["size_mode", "target", "multiple"]);
+  const guideHooks = [];
+  for (const gw of node.widgets || []) {
+    if (!SIZE_WIDGETS.has(gw.name)) continue;
+    const orig = gw.callback;
+    const wrapped = function () {
+      const r = orig?.apply(this, arguments);
+      onSizeParamChange(gw.name);
+      return r;
+    };
+    gw.callback = wrapped;
+    guideHooks.push({ gw, orig, wrapped });
+  }
   const originalConnections = node.onConnectionsChange;
   const originalRemoved = node.onRemoved;
   node.onConnectionsChange = function (type, index) {
@@ -769,6 +790,7 @@ function createPreview(node) {
     if (state.disposed) return;
     state.disposed = true; state.unwatchSource?.(); state.unsubscribeLoader?.();
     state.resizeObserver?.disconnect();
+    for (const { gw, orig, wrapped } of guideHooks) if (gw.callback === wrapped) gw.callback = orig;
     document.removeEventListener("keydown", onKeyDown); document.removeEventListener("keyup", onKeyUp);
     root.remove(); canvas.width = canvas.height = 0;
     return originalRemoved?.apply(this, arguments);
