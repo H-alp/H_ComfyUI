@@ -203,5 +203,5 @@ NODE_CLASS_MAPPINGS = {
     "H_SigmaResample": H_SigmaResample,
 }
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "H_SigmaResample": "Sigma 重采样（步数推演）",
+    "H_SigmaResample": "H_SigmaResample",
 }

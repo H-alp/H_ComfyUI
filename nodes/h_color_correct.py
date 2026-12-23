@@ -236,7 +236,7 @@ def _tier_transform(x, params):
     """单档变换（对标 Nuke ColorCorrect 简化）：saturation→contrast→gamma→gain→offset。
 
     params: dict，含 saturation/contrast/gamma/gain/offset；gamma/gain 为长度 3 的逐通道列表，
-    其余为标量。默认全中性时输出 ≈ 原图。
+    其余为标量。x 必须是 [B,H,W,3] RGB；默认全中性时输出 ≈ 原图。
     """
     sat = float(params["saturation"])
     con = float(params["contrast"])
@@ -274,7 +274,7 @@ class HColorCorrect:
     @classmethod
     def INPUT_TYPES(cls):
         req = {
-            "image": ("IMAGE", {"tooltip": "输入图像 [B,H,W,3]"}),
+            "image": ("IMAGE", {"tooltip": "输入图像 [B,H,W,3]；兼容 RGBA [B,H,W,4]，仅调 RGB，alpha 原样透传"}),
             "mix_luminance": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01,
                                         "tooltip": "Nuke mix luminance：0=用校正后亮度，1=尽量还原原亮度（保留色度变化）"}),
             "mix": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01,
@@ -325,7 +325,11 @@ class HColorCorrect:
                       mask=None, **kwargs):
         img = image
         b, h, w = img.shape[0], img.shape[1], img.shape[2]
-        m = as_bhwc(mask, b, h, w, img.device, img.dtype)
+        # RGBA / 多通道 IMAGE：仅对前 3 通道调色，alpha 等附加通道原样透传（Nuke ColorCorrect 语义）。
+        # 否则长度 3 的逐通道 gamma/gain 会与 4 通道图像在通道维广播失败。
+        extra = img[..., 3:] if img.shape[-1] > 3 else None
+        rgb = img[..., :3] if extra is not None else img
+        m = as_bhwc(mask, b, h, w, rgb.device, rgb.dtype)
         loc = dict(locals())
 
         def tier_params(tier):
@@ -339,7 +343,7 @@ class HColorCorrect:
             return p
 
         # 亮度 → 三档权重（三条共享锚点与曲率切线的贝塞尔曲线，归一化到和为 1）
-        L = luma(img, "rec709")
+        L = luma(rgb, "rec709")
         ps = parse_curve_points(shadow_curve, json.loads(DEFAULT_SHADOW_CURVE))
         pm = parse_curve_points(midtone_curve, json.loads(DEFAULT_MIDTONE_CURVE))
         ph = parse_curve_points(highlight_curve, json.loads(DEFAULT_HIGHLIGHT_CURVE))
@@ -351,21 +355,24 @@ class HColorCorrect:
         ws = ws / s; wm = wm / s; wh = wh / s
 
         # 每档独立变换后加权合成
-        out = (ws * _tier_transform(img, tier_params("shadow"))
-               + wm * _tier_transform(img, tier_params("midtone"))
-               + wh * _tier_transform(img, tier_params("highlight")))
+        out = (ws * _tier_transform(rgb, tier_params("shadow"))
+               + wm * _tier_transform(rgb, tier_params("midtone"))
+               + wh * _tier_transform(rgb, tier_params("highlight")))
         # master 最后统一作用（不钳制颜色：超白/负色交由下游节点处理）
         out = _tier_transform(out, tier_params("master"))
 
         # mix luminance：0=校正后亮度；1=尽量还原原亮度（用校正后色度 × 原亮度）
         ml = float(mix_luminance)
         if ml > 1e-6:
-            orig_l = luma(img, "rec709")
+            orig_l = luma(rgb, "rec709")
             adj_l = luma(out, "rec709")
             preserved = out * (orig_l / adj_l.clamp_min(1e-4))
             out = out + (preserved - out) * ml
 
-        return (apply_mix(img, out, mix, m),)
+        out = apply_mix(rgb, out, mix, m)
+        if extra is not None:
+            out = torch.cat([out, extra], dim=-1)
+        return (out,)
 
 
 NODE_CLASS_MAPPINGS = {"H_ColorCorrect": HColorCorrect}

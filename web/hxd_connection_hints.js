@@ -37,6 +37,21 @@ const HXD_CONNECTION_HINTS = [
         nodeType: "ImageCompareHXD", targetInput: "image_a",
         label: "图像对比",
     },
+    {
+        from: "ModelPreviewOverrideHXD", output: "model",
+        nodeType: "GetPreviewOverrideFramesHXD", targetInput: "model",
+        label: "获取预览帧（每步 IMAGE）",
+    },
+    {
+        to: "GetPreviewOverrideFramesHXD", input: "model",
+        nodeType: "ModelPreviewOverrideHXD", sourceOutput: "model",
+        label: "模型预览覆盖（实时画板）",
+    },
+    {
+        from: "GetPreviewOverrideFramesHXD", output: "frames",
+        nodeType: "PreviewFramesGridHXD", targetInput: "frames",
+        label: "预览帧拼图（网格）",
+    },
 ];
 
 // 端口名 → 索引；找不到时回退 0，保证仍能连上（多数目标首口就是主口）。

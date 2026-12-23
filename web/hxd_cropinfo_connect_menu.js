@@ -18,13 +18,11 @@ export function isCropInfoOutput(nodeFrom, slotFrom) {
   const t = String(slot.type || "").toUpperCase();
   return t === CROP_INFO_TYPE || String(slot.name || "").toLowerCase() === "crop_info";
 }
-/* 纯函数：在菜单选项数组里插入两个标签（紧跟 Add Reroute 之后）。
+/* 纯函数：在菜单选项数组末尾插入两个标签（Search 之后的下边那一组）。
    返回新数组，不修改入参。 */
 export function injectStitchOptions(options) {
   const opts = Array.isArray(options) ? options.slice() : [];
-  const idx = opts.indexOf("Add Reroute");
-  const at = idx >= 0 ? idx + 1 : opts.length;
-  opts.splice(at, 0, STITCH_LABEL, UNCROP_LABEL);
+  if (!opts.includes(STITCH_LABEL)) opts.push(STITCH_LABEL, UNCROP_LABEL);
   return opts;
 }
 /* 纯函数：标签 → 节点注册名 */

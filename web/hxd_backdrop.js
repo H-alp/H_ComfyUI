@@ -11,7 +11,8 @@
 // 自建 group 画在 bgcanvas + 折叠时隐藏成员与连线 → 全部可控。
 //
 // 【能力】四角 resize / 拖 header 带走成员 / 框选 Ctrl+G 自动包围+避让 / 折叠展开 /
-// header 按钮(MD·Run·Mute·Bypass·Fold) / 连线重路由到折叠栏 / 运行中绿条 /
+// header 按钮(MD·Run·Mute·Bypass·Fold) + header 右端 Z Order 控件(数字框·上下箭头) /
+// 连线重路由到折叠栏 / 运行中绿条 /
 // 轻量 Markdown(# 粗 斜 码 列表 引用 链接 分割线) / 字号·对齐·文字样式·徽章 /
 // 选中·复制粘贴·删除 / 右键菜单 / 序列化 / 子图隔离 / 多开隔离。
 //
@@ -40,8 +41,11 @@ function defaultGroup() {
     align: "left", textStyle: "plain", badge: "", label: "",
     titleColor: DEF_TITLE, bodyColor: DEF_BODY,
     titleAlpha: DEF_TITLE_A, bodyAlpha: DEF_BODY_A,
+    zOrder: 0,
   };
 }
+// Z Order（Nuke 语义）：数字越小越靠后（底），越大越靠前（顶）；旧工作流无字段自动当 0。
+function gZOrder(g) { return Number.isFinite(g?.zOrder) ? Math.max(-99, Math.min(99, Math.round(g.zOrder))) : 0; }
 function newId() { return "hxd_" + Date.now().toString(36) + "_" + (newId._n = (newId._n || 0) + 1) + "_" + Math.random().toString(36).slice(2, 6); }
 
 function curGraph() { return app.canvas?.graph || app.graph; }
@@ -61,7 +65,8 @@ function gBodyAlpha(g) { return Number.isFinite(g.bodyAlpha) ? g.bodyAlpha : DEF
 function gFontSize(g) { return Number.isFinite(g.font) ? Math.max(10, Math.min(64, g.font)) : DEF_FONT; }
 // Markdown 标题放大系数：一级标题明显大于正文（用户反馈 # 偏小）。render 与高度估算共用同一处，避免数值漂移。
 function headingScale(lvl) { return lvl === 1 ? 1.9 : lvl === 2 ? 1.5 : lvl === 3 ? 1.2 : 1; }
-function headerH(g) { return Math.round(Math.max(26, gFontSize(g) + 14)); }
+// 头部条略加高：容纳右端 Z Order 数字框 + 上下箭头，按钮与标题留白更从容
+function headerH(g) { return Math.round(Math.max(30, gFontSize(g) + 20)); }
 function headerHeight(g) {
   const str = String(g.note || "");
   if (!str) return MIN_HEADER;
@@ -160,14 +165,19 @@ function cornerCursor(c) { return (c === "tl" || c === "br") ? "nwse-resize" : "
 function containsBox(outer, inner) { return inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.w <= outer.x + outer.w && inner.y + inner.h <= outer.y + outer.h; }
 
 let _ordArr = null, _ordSig = "", _ordOut = null;
+// 显式 zOrder 优先，原包含深度 d 兜底（大背板天然在下层），再按创建顺序；绘制与命中共用本顺序。
+function sortGroupRows(rows) {
+  rows.sort((a, b) => (a.z - b.z) || (a.d - b.d) || (a.i - b.i));
+  return rows;
+}
 function orderedGroups() {
   const gs = ensureGroups();
   if (gs.length < 2) return gs;
   let sig = "";
-  for (const g of gs) sig += g.id + ":" + g.x + "," + g.y + "," + g.w + "," + g.h + ";";
+  for (const g of gs) sig += g.id + ":" + g.x + "," + g.y + "," + g.w + "," + g.h + ":" + gZOrder(g) + ";";
   if (_ordArr === gs && sig === _ordSig && _ordOut) return _ordOut;
-  const rows = gs.map((g, i) => { let d = 0; for (const o of gs) if (o !== g && containsBox(o, g)) d++; return { g, i, d }; });
-  rows.sort((a, b) => (a.d - b.d) || (a.i - b.i));
+  const rows = gs.map((g, i) => { let d = 0; for (const o of gs) if (o !== g && containsBox(o, g)) d++; return { g, i, d, z: gZOrder(g) }; });
+  sortGroupRows(rows);
   _ordArr = gs; _ordSig = sig; _ordOut = rows.map((r) => r.g);
   return _ordOut;
 }
@@ -630,9 +640,19 @@ function headerButtons(g, revealed) {
   const gap = Math.max(3, Math.round(BGAP * s));     // 按钮间距
   const pad = Math.max(6, Math.round(BPAD * s));     // 右端留白
   const bw = Math.round(24 * s), bh = Math.round(16 * s);
+  const zh = Math.round(20 * s);                     // Z 控件高度（略高于图标按钮，方便点箭头）
   const hH = headerH(g);
   const showBadge = revealed || true; // 计数徽章常显
-  const badge = { x: g.x + g.w - pad - bw, y: g.y + (hH - bh) / 2, w: bw, h: bh, show: showBadge, s };
+  // Z Order 控件放在 header 最右端：数字输入口 + 上下箭头，不占公共右键菜单
+  const zw = Math.round(42 * s), arrowW = Math.round(12 * s);
+  const zBox = { x: g.x + g.w - pad - zw, y: g.y + (hH - zh) / 2, w: zw, h: zh, s };
+  const z = {
+    box: zBox, s,
+    input: { x: zBox.x, y: zBox.y, w: zw - arrowW, h: zh },
+    up:    { x: zBox.x + zw - arrowW, y: zBox.y, w: arrowW, h: zh / 2 },
+    down:  { x: zBox.x + zw - arrowW, y: zBox.y + zh / 2, w: arrowW, h: zh / 2 },
+  };
+  const badge = { x: zBox.x - gap - bw, y: g.y + (hH - bh) / 2, w: bw, h: bh, show: showBadge, s };
   // 右端按钮组：MD 不在此组，MD 单独放到标题文字右侧（大背板不用拖视窗去右端编辑）
   let rx = badge.x - gap;
   let keys;
@@ -645,7 +665,8 @@ function headerButtons(g, revealed) {
 
   // MD + 颜色按钮：并排紧挨标题文字右侧（MD 编辑 / 调色板）；标题再长也不越过右端按钮组（标题被 titleClipW 裁掉尾部）
   let mdBtn = null;
-  if (!g.folded) {
+  // 空间足够才放 MD + 颜色两枚按钮；极窄背板不重叠（双击 header 仍可进 MD 编辑）
+  if (!g.folded && rightLeftmost - (g.x + 6) >= 2 * bs + gap + 4) {
     if (!_hdrMeasCtx) _hdrMeasCtx = document.createElement("canvas").getContext("2d");
     _hdrMeasCtx.font = `600 ${gFontSize(g)}px 'Segoe UI', system-ui, sans-serif`;
     const titleW = _hdrMeasCtx.measureText(g.title || "H_Backdrop").width + 12; // +12 留视觉间距（pinned/running 前缀靠 clip 防盖住）
@@ -659,7 +680,81 @@ function headerButtons(g, revealed) {
 
   const titleLimit = mdBtn ? mdBtn.x : rightLeftmost;
   const titleClipW = Math.max(20, titleLimit - 6 - (g.x + 12));
-  return { btns, badge, titleClipW };
+  return { btns, badge, z, titleClipW };
+}
+// Z Order 控件：数字输入口 + 上/下箭头，绘制与命中共用 headerButtons 返回值
+function drawZControl(ctx, z, g, tInk) {
+  const light = tInk === "#ffffff", zv = gZOrder(g);
+  const hot = (key) => _hotBtn && _hotBtn.gid === g.id && _hotBtn.key === key;
+  const fill = (hotKey) => light
+    ? (hot(hotKey) ? "rgba(255,255,255,0.32)" : "rgba(255,255,255,0.13)")
+    : (hot(hotKey) ? "rgba(0,0,0,0.30)" : "rgba(0,0,0,0.13)");
+  const r = Math.round(4 * (z.s || 1));
+  ctx.fillStyle = fill("zInput"); roundRect(ctx, z.input.x, z.input.y, z.input.w, z.input.h, r); ctx.fill();
+  ctx.fillStyle = fill("zUp");    roundRect(ctx, z.up.x, z.up.y, z.up.w, z.up.h, r); ctx.fill();
+  ctx.fillStyle = fill("zDown");  roundRect(ctx, z.down.x, z.down.y, z.down.w, z.down.h, r); ctx.fill();
+  // 非零层级高亮，0 用淡色，一眼区分哪些背板被调过层次
+  const active = zv !== 0;
+  ctx.fillStyle = active ? (light ? "#ffe08a" : "#8a4b00") : tInk;
+  if (!active) ctx.globalAlpha = 0.72;
+  ctx.font = `600 ${Math.max(10, Math.round(11 * (z.s || 1)))}px 'Segoe UI', system-ui, sans-serif`;
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  fillTextVCenter(ctx, String(zv), z.input.x + z.input.w / 2, z.input.y + z.input.h / 2);
+  ctx.globalAlpha = 1;
+  // 上下三角箭头（Material keyboard_arrow_up / down 的三角形）
+  const tri = (cx, cy, up) => {
+    const hw = Math.max(2.5, z.up.w * 0.26), hh = Math.max(2, z.up.h * 0.24);
+    ctx.beginPath();
+    ctx.moveTo(cx, cy + (up ? -hh : hh));
+    ctx.lineTo(cx - hw, cy + (up ? hh : -hh));
+    ctx.lineTo(cx + hw, cy + (up ? hh : -hh));
+    ctx.closePath(); ctx.fill();
+  };
+  ctx.fillStyle = tInk;
+  tri(z.up.x + z.up.w / 2, z.up.y + z.up.h / 2, true);
+  tri(z.down.x + z.down.w / 2, z.down.y + z.down.h / 2, false);
+  ctx.textAlign = "left";
+}
+function zHit(g, p, revealed) {
+  const { z } = headerButtons(g, revealed);
+  for (const key of ["input", "up", "down"]) {
+    const r = z[key];
+    if (p[0] >= r.x && p[0] <= r.x + r.w && p[1] >= r.y && p[1] <= r.y + r.h) return "z" + key[0].toUpperCase() + key.slice(1);
+  }
+  return null;
+}
+function setZOrder(g, val) {
+  const next = Math.max(-99, Math.min(99, Math.round(Number(val) || 0)));
+  if (gZOrder(g) === next && g.zOrder === next) return;
+  g.zOrder = next; markChanged();
+}
+function openZOrderEditor(g, rect) {
+  const box = rectToPage(rect.x, rect.y, rect.w, rect.h);
+  const input = document.createElement("input");
+  input.type = "text"; input.inputMode = "numeric"; input.value = String(gZOrder(g));
+  input.title = "Z Order：数字越小越靠后（底），越大越靠前（顶）";
+  input.style.cssText = `position:fixed;left:${Math.round(box.left)}px;top:${Math.round(box.top)}px;width:${Math.round(box.width)}px;height:${Math.round(box.height)}px;z-index:2147483000;background:#1b1f27;color:#ffe08a;border:1px solid ${SEL_COLOR};border-radius:3px;padding:0 2px;font:600 11px sans-serif;text-align:center;outline:none;box-sizing:border-box`;
+  document.body.appendChild(input);
+  let closed = false;
+  const onKey = (e) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); finish(false); return; }
+    if (e.key === "Enter") { e.preventDefault(); e.stopImmediatePropagation(); finish(true); return; }
+    e.stopPropagation();
+  };
+  const onOutside = (e) => { if (e.target !== input) finish(true); };
+  // 本次 pointerdown 尚在 window capture 分发中，延后一拍挂外部点击监听，避免被同一次点击自己关掉
+  const outsideTimer = setTimeout(() => document.addEventListener("pointerdown", onOutside, true), 0);
+  const finish = (commit) => {
+    if (closed) return; closed = true;
+    if (commit) { const n = Number(String(input.value).trim()); if (Number.isFinite(n)) setZOrder(g, n); }
+    input.remove();
+    clearTimeout(outsideTimer);
+    document.removeEventListener("keydown", onKey, true);
+    document.removeEventListener("pointerdown", onOutside, true);
+    repaint();
+  };
+  document.addEventListener("keydown", onKey, true);
+  input.focus(); input.select();
 }
 function drawButton(ctx, b, g, tInk) {
   const s = b.s || 1;
@@ -734,6 +829,7 @@ function drawOne(ctx, g) {
     ctx.textAlign = "left"; ctx.textBaseline = "middle";
   }
   for (const b of layout.btns) drawButton(ctx, b, g, tInk);
+  drawZControl(ctx, layout.z, g, tInk);
 
   // 进度条（折叠栏底边）
   if (prog != null) { ctx.fillStyle = RUN_GREEN; ctx.fillRect(g.x + 2, g.y + hH - 3, (g.w - 4) * prog, 2.5); }
@@ -902,7 +998,8 @@ function computeBarWidth(g) {
   if (!_measCtx) _measCtx = document.createElement("canvas").getContext("2d");
   _measCtx.font = `600 ${gFontSize(g)}px 'Segoe UI', system-ui, sans-serif`;
   const tw = _measCtx.measureText(g.title || "H_Backdrop").width;
-  return Math.round(Math.max(180, 12 + tw + 16 + BSZ * 4 + 8 + 24 + BPAD + 10));
+  // 折叠短条也要容纳右端 Z Order 数字框 + 上下箭头（42 + 间距 4）
+  return Math.round(Math.max(180, 12 + tw + 16 + BSZ * 4 + 8 + 24 + BPAD + 10 + 42 + BGAP));
 }
 function foldGroup(g) {
   if (g.folded) return;
@@ -1465,6 +1562,13 @@ function onDown(e) {
     if (isHiddenGroup(g)) continue;
     if (inHeader(g, p)) {
       const revealed = (g.id === _hoverId) || _selectedIds.has(g.id);
+      const zkey = zHit(g, p, revealed);
+      if (zkey) {
+        selectGroup(g); e.preventDefault(); e.stopImmediatePropagation();
+        if (zkey === "zInput") openZOrderEditor(g, headerButtons(g, revealed).z.input);
+        else setZOrder(g, gZOrder(g) + (zkey === "zUp" ? 1 : -1));
+        repaint(); return;
+      }
       const { btns } = headerButtons(g, revealed);
       for (const b of btns) if (p[0] >= b.x && p[0] <= b.x + b.w && p[1] >= b.y && p[1] <= b.y + b.h) {
         selectGroup(g); e.preventDefault(); e.stopImmediatePropagation(); runButtonAction(g, b.key, e); repaint(); return;
@@ -1554,8 +1658,12 @@ function onHover(e) {
     if (isHiddenGroup(g) || !inRect(g, p)) continue;
     hoverId = g.id;
     if (inHeader(g, p)) {
-      const { btns } = headerButtons(g, true);
-      for (const b of btns) if (p[0] >= b.x && p[0] <= b.x + b.w && p[1] >= b.y && p[1] <= b.y + b.h) { hotBtn = { gid: g.id, key: b.key }; break; }
+      const zkey = zHit(g, p, true);
+      if (zkey) hotBtn = { gid: g.id, key: zkey };
+      else {
+        const { btns } = headerButtons(g, true);
+        for (const b of btns) if (p[0] >= b.x && p[0] <= b.x + b.w && p[1] >= b.y && p[1] <= b.y + b.h) { hotBtn = { gid: g.id, key: b.key }; break; }
+      }
     }
     const corner = cornerAt(g, p);
     if (hotBtn) cur = "pointer";
@@ -1582,11 +1690,15 @@ function onDblClick(e) {
     if (isHiddenGroup(g)) continue;
     // 双击 header 标题 → MD 编辑（按钮位置上是按钮点击，不打开）
     if (inHeader(g, p) && !g.folded) {
+      if (zHit(g, p, true)) return;
       const { btns } = headerButtons(g, true);
       for (const b of btns) if (p[0] >= b.x && p[0] <= b.x + b.w && p[1] >= b.y && p[1] <= b.y + b.h) return;
       e.preventDefault(); e.stopImmediatePropagation(); openMdEditor(g); return;
     }
-    if (inNoteArea(g, p) || (g.folded && inRect(g, p))) { e.preventDefault(); e.stopImmediatePropagation(); openMdEditor(g); return; }
+    if (inNoteArea(g, p) || (g.folded && inRect(g, p))) {
+      if (g.folded && zHit(g, p, true)) return;
+      e.preventDefault(); e.stopImmediatePropagation(); openMdEditor(g); return;
+    }
     if (inRect(g, p)) break;
   }
 }

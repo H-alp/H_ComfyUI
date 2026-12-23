@@ -243,6 +243,10 @@ function addStyles() {
         .hxd-display-any.hxd-has-pathbar .hxd-display-media{bottom:var(--hxd-pathbar-h);}
         .hxd-display-pathbar:hover{color:#cfe7ff;background:#0b0e13f2;}
         .hxd-display-pathbar.hxd-path-done{color:#70d890;}
+        .hxd-display-cache-badge{position:absolute;z-index:4;top:4px;right:4px;padding:2px 6px;border-radius:3px;
+          background:#ffd24a;color:#1b1b1b;font:700 10px/14px system-ui,sans-serif;pointer-events:none;
+          display:none;box-shadow:0 1px 4px #0008;}
+        .hxd-display-cache-badge.on{display:block;}
         .hxd-display-any:focus{outline:none;}
         .hxd-display-media audio{width:100%;height:40px;}
         .hxd-display-settings{position:fixed;z-index:10001;width:300px;box-sizing:border-box;background:var(--comfy-menu-bg,#292929);color:var(--input-text,#eee);border:0;border-radius:4px;padding:14px 16px;font:14px sans-serif;box-shadow:0 6px 18px #0006;}
@@ -277,6 +281,27 @@ function addStyles() {
 
 const DEFAULT_TEXT_FONT_SIZE = 16;
 const DEFAULT_TEXT_FONT_COLOR = "#B2B7BD";
+const CACHE_WIDGET_NAME = "hxd_cache";
+
+function cacheTypeOf(payload) {
+    if (typeof payload?.cache !== "string" || !payload.cache) return "";
+    try {
+        return String(JSON.parse(payload.cache)?.type || "").toUpperCase();
+    } catch (_) {
+        return "";
+    }
+}
+
+function writeCacheWidget(node, raw) {
+    const widget = node.widgets?.find((item) => item.name === CACHE_WIDGET_NAME);
+    if (!widget) return;
+    const value = typeof raw === "string" ? raw : "";
+    // 直接赋值兼容老前端；setValue 同步 ComfyUI 1.59 的 store（prompt 与节点复制都读它）。
+    widget.value = value;
+    if (typeof widget.setValue === "function") {
+        try { widget.setValue(value, { node, canvas: app.canvas }); } catch (_) {}
+    }
+}
 const TYPE_TEXT_STYLES = {
     INT: { size: 30, color: "#72ADE3" },
     FLOAT: { size: 30, color: "#E35990" },
@@ -700,6 +725,7 @@ function renderPreview(node, payload) {
     state.pathBar.classList.remove("hxd-path-done");
     state.pathBar.hidden = true;
     state.root.classList.remove("hxd-has-pathbar");
+    state.cacheBadge.classList.toggle("on", !!payload?.from_cache);
     state.tempPaths = [];
     const hasMedia = ["images", "audio", "video"].some(key => payload?.[key]?.some(reference => reference?.filename));
     applyHeightLimit(node, hasMedia);
@@ -818,7 +844,7 @@ function renderPreview(node, payload) {
     const paths = Array.isArray(payload?.paths) ? payload.paths.filter((p) => typeof p === "string" && p) : [];
     if (hasMedia && paths.length) {
         state.tempPaths = paths;
-        state.pathBar.textContent = paths.join("   |   ");
+        state.pathBar.textContent = (payload?.from_cache ? "[缓存快照] " : "") + paths.join("   |   ");
         state.pathBar.hidden = false;
         state.root.classList.add("hxd-has-pathbar");
     }
@@ -854,6 +880,10 @@ function syncPorts(node, visited = new Set()) {
         output.name = "Any";
         output.label = label;
     }
+    // 上游断开时沿用缓存清单里的类型，保证端口类型与「图片路径」出口不退化。
+    const preview = node.properties?.hxd_display_preview;
+    const cachedType = cacheTypeOf(preview);
+    if (input?.link == null && cachedType && cachedType !== "ANY") detected = cachedType;
     // 第二个「图片路径」出口只在真正有路径可给（IMAGE/MASK）时才有意义。
     // 其他类型输出恒为空串，留着只会误导（还诱导用户连出无效链路），故动态移除。
     // 安全约束：removeOutput 会 disconnectOutput，若该口已有连线（用户已连到
@@ -861,7 +891,6 @@ function syncPorts(node, visited = new Set()) {
     // 判据以「输入连线推断的 detected」为主：连线一变立即生效，不受上一次
     // 执行的旧 payload 拖累（否则从图像改成文本后路径口会残留到下次执行）。
     // 只有连线无法判断（detected === "ANY"）时才用执行后的 payload 兜底。
-    const preview = node.properties?.hxd_display_preview;
     const wantsPathOutput = detected === "IMAGE" || detected === "MASK"
         || (detected === "ANY" && (
             preview?.type === "IMAGE" || preview?.type === "MASK"
@@ -894,15 +923,16 @@ function createPreview(node) {
         node.properties.hxd_text_style_customized = size !== DEFAULT_TEXT_FONT_SIZE
             || color !== DEFAULT_TEXT_FONT_COLOR;
     }
-    const typeWidget = node.widgets?.find((widget) => widget.name === "hxd_input_type");
-    if (typeWidget) {
-        typeWidget.options ??= {};
-        typeWidget.options.socketless = true;
-        typeWidget.type = "hidden";
-        typeWidget.hidden = true;
-        typeWidget.computeSize = () => [0, 0];
-        typeWidget.draw = () => {};
-        typeWidget.mouse = () => false;
+    for (const name of ["hxd_input_type", CACHE_WIDGET_NAME]) {
+        const widget = node.widgets?.find((item) => item.name === name);
+        if (!widget) continue;
+        widget.options ??= {};
+        widget.options.socketless = true;
+        widget.type = "hidden";
+        widget.hidden = true;
+        widget.computeSize = () => [0, 0];
+        widget.draw = () => {};
+        widget.mouse = () => false;
     }
     node.serialize_widgets = true;
     const root = document.createElement("div");
@@ -935,7 +965,11 @@ function createPreview(node) {
     pathBar.className = "hxd-display-pathbar";
     pathBar.hidden = true;
     pathBar.title = "临时图片绝对路径，点击复制（可粘贴到 Load Image (path) 再次读取）";
-    body.append(media, text, galleryClose, galleryNext, pathBar);
+    const cacheBadge = document.createElement("span");
+    cacheBadge.className = "hxd-display-cache-badge";
+    cacheBadge.textContent = "缓存快照";
+    cacheBadge.title = "上游已断开，正在读取本节点缓存供给下游";
+    body.append(media, text, galleryClose, galleryNext, pathBar, cacheBadge);
     root.append(toolbar, body);
     // 关键：文本/JSON 给 widget 一个高度上限（=节点高度，跟随拖拽），长内容才会溢出到 body 触发滚动条；
     // 否则 DOMWidgetImpl.computeLayoutSize() 的 maxHeight=undefined 会按内容把
@@ -958,7 +992,7 @@ function createPreview(node) {
     widget.serialize = false;
     widget.options ??= {};
     widget.options.minNodeSize = [250, 200];
-    const state = { root, toolbar, copy, body, media, text, widget, galleryClose, galleryNext, pathBar, figures: [], galleryIndex: null, copyTimer: null, contextMedia: null, tempPaths: [] };
+    const state = { root, toolbar, copy, body, media, text, widget, galleryClose, galleryNext, pathBar, cacheBadge, figures: [], galleryIndex: null, copyTimer: null, contextMedia: null, tempPaths: [] };
     state.flashContextItem = (element, label, isError = false) => {
         if (!element) return;
         const overlay = document.createElement("div");
@@ -1176,11 +1210,14 @@ app.registerExtension({
         } catch (_e) {
             nodeType.title = DISPLAY_LABEL;
         }
-        // Hidden metadata must never become a second, connectable STRING input.
+        // Hidden metadata must never become a connectable STRING input.
         nodeData.input.required.hxd_input_type[1].socketless = true;
+        if (nodeData.input.required[CACHE_WIDGET_NAME]?.[1]) {
+            nodeData.input.required[CACHE_WIDGET_NAME][1].socketless = true;
+        }
         const addInput = nodeType.prototype.addInput;
         nodeType.prototype.addInput = function (name) {
-            if (name === "hxd_input_type") return null;
+            if (name === "hxd_input_type" || name === CACHE_WIDGET_NAME) return null;
             return addInput.apply(this, arguments);
         };
         const created = nodeType.prototype.onNodeCreated;
@@ -1208,7 +1245,27 @@ app.registerExtension({
             const result = configured?.apply(this, arguments);
             forceDisplayLabel(this);
             for (let index = (this.inputs?.length || 0) - 1; index >= 0; index--) {
-                if (this.inputs[index].name === "hxd_input_type") this.removeInput(index);
+                const input = this.inputs[index];
+                if (input.name === "hxd_input_type") {
+                    this.removeInput(index);
+                } else if (input.name === CACHE_WIDGET_NAME) {
+                    // 旧工作流若把上游 STRING 误连到隐藏缓存口，迁移到 Any 口再移除该口。
+                    const linkId = input.link;
+                    const links = this.graph?.links;
+                    const link = linkId == null ? null
+                        : (links?.get ? links.get(linkId) : links?.[linkId]);
+                    if (link) {
+                        let anyInput = this.inputs.find((item) => item.name === "Any");
+                        if (!anyInput) anyInput = this.addInput("Any", "*");
+                        if (anyInput) {
+                            input.link = null;
+                            anyInput.link = linkId;
+                            link.target_id = this.id;
+                            link.target_slot = this.inputs.indexOf(anyInput);
+                        }
+                    }
+                    this.removeInput(index);
+                }
             }
             createPreview(this);
             renderPreview(this, this.properties.hxd_display_preview);
@@ -1233,10 +1290,13 @@ app.registerExtension({
                 audio: values.flatMap(value => value.audio || []),
                 video: values.flatMap(value => value.video || []),
                 paths: values.flatMap(value => value.paths || []),
+                cache: values.map(value => value.cache).find(value => typeof value === "string" && value) || "",
+                from_cache: values.some(value => value.from_cache),
             } : values?.[0];
             if (payload) {
                 createPreview(this);
                 this.properties.hxd_display_preview = payload;
+                writeCacheWidget(this, payload.cache);
                 renderPreview(this, payload);
             }
             return result;

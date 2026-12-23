@@ -17,7 +17,7 @@ import { createCurveEditor } from "./hxd_shared/curve_editor.mjs";
 import { collectOutputTargets, runWorkflowOnce } from "./hxd_shared/panel_source.mjs";
 
 // 版本标记：控制台出现这行才说明浏览器已加载到本版（否则是缓存，需 Ctrl+F5）。
-console.log("[HXD.ColorCorrect] v13 fluid-curve-size loaded");
+console.log("[HXD.ColorCorrect] v14 roomy-rows loaded");
 const NODE_TYPE = "H_ColorCorrect";
 const CHANNELS = ["r", "g", "b"];
 
@@ -43,9 +43,9 @@ export const CURVES = [
 ];
 const WHEEL_H = 150;
 const CURVE_H = 320;
-// 紧凑行高：桌面版新前端默认 widget 行高约 34px，29 行堆到 1000px+ 超出窗口。
-// 给可见的参数/按钮行覆盖 computeSize 到 COMPACT_ROW_H，默认高度回落到约 582px。
-const COMPACT_ROW_H = 16;
+// 行高：桌面版新前端原生 widget 行高约 34px；29 行全原生会到 1100px+ 超出窗口。
+// 可见参数/按钮行覆盖 computeSize 到 COMPACT_ROW_H，在可读性与高度之间取折中（默认约 930px）。
+const COMPACT_ROW_H = 28;
 
 const wheelName = (w) => `hxd_cc_wheel_${w.tier}_${w.ctrl}`;
 const tierProp = (tier) => `hxd_cc_grp_${tier}`;
@@ -91,7 +91,7 @@ export function hxdCCWheelCount() {
 /**
  * 纯函数：默认（全收起）节点高度估算。
  * 可见 widget = 2 全局(mix_luminance/mix) + 20 主参数 + 4 组按钮 + Ranges + live + 状态栏 = 29 行；
- * 每行被压到 COMPACT_ROW_H，外加 title/slot 等固定开销。目标约 586px（不超窗口）。
+ * 每行按 COMPACT_ROW_H 排布，外加 title/slot 等固定开销。目标约 930px。
  */
 export function hxdCCDefaultHeight() {
   const visibleRows = 2 + TIERS.length * PARAMS.length + TIERS.length + 2 + 1;
@@ -115,7 +115,7 @@ function curveWidgetHeight(node) {
  * 纯函数：按节点当前展开状态算真实高度。
  * 新版 litegraph 会把「隐藏」的色轮/曲线 DOMWidget 仍按原尺寸计入节点高度，
  * 导致底部空白、节点虚高。改为由节点自身 state 决定，覆盖 node.computeSize 彻底绕开。
- * - 全收起：hxdCCDefaultHeight()（约 582px）
+ * - 全收起：hxdCCDefaultHeight()（约 930px）
  * - 展开某组：+ 该组 gamma/gain 两个色轮高度
  * - 展开 Ranges 曲线：+ 曲线编辑器实测高度（随节点宽度等比跟随，不锁死）
  */
@@ -132,7 +132,7 @@ export function hxdCCNodeHeight(state, node) {
  * 给"可见"的原生 widget 覆盖 computeSize → 紧凑行高（隐藏的返回 0）。
  * 只处理：2 全局 + 20 主参数 + 4 组按钮 + Ranges + live + 状态栏。
  * 色轮/曲线编辑器已有自己的 computeSize（hidden?0:WHEEL_H / CURVE_H），不动。
- * 这样节点高度 ≈ 29×16 + 固定开销 ≈ 586px，不再被默认 34px 行高撑到 1000px+。
+ * 这样节点高度 ≈ 29×28 + 固定开销 ≈ 930px，比原生 34px 行高省约 170px 且行距舒展。
  */
 function applyCompactRows(node) {
   const compact = (w) => {
@@ -489,8 +489,8 @@ app.registerExtension({
       // 折叠按钮 / Ranges / 实时刷新仍在末尾，色轮夹在对应参数与下一个参数之间。
       applyWheelOrder(node);
 
-      // 紧凑行高：桌面版新前端默认 widget 行约 34px，29 行堆到 1000px+ 超出窗口；
-      // 覆盖可见行 computeSize 到 16px，默认高度回落到约 582px。必须在 refresh 前。
+      // 行高折中：桌面版新前端默认 widget 行约 34px，29 行全原生会到 1100px+；
+      // 覆盖可见行 computeSize 到 28px，默认高度约 930px，兼顾可读性与窗口高度。必须在 refresh 前。
       applyCompactRows(node);
 
       // 关键：新版 litegraph 每帧 _arrangeWidgets 会用 contentHeight 把节点 setSize 撑回去，

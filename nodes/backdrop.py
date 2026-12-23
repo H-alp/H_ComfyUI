@@ -29,6 +29,7 @@ _DEFAULTS = {
     "align": "left",      # left / center / right（标题与笔记）
     "label": "",          # 编号短标签，单独一行更醒目，如 "STEP 1"
     "textStyle": "plain", # plain / outline / shaded（描边 / 底色块）
+    "zOrder": 0,          # 背板层次（Nuke 语义：越小越靠后，越大越靠前）
 }
 
 _ALIGN = ("left", "center", "right")
@@ -69,6 +70,9 @@ def parse_state(raw):
     ts = data.get("textStyle")
     if isinstance(ts, str) and ts in _TEXT_STYLES:
         out["textStyle"] = ts
+    zo = data.get("zOrder")
+    if not isinstance(zo, bool) and isinstance(zo, (int, float)):
+        out["zOrder"] = int(max(-99, min(99, round(zo))))
     return out
 
 

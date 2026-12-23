@@ -1,7 +1,7 @@
 // H_SigmaResample 前端：节点内可视化官方输入与重采样输出折线，点上标注 sigma 数值。
 // 图表高度按未缩放布局尺寸锁定，避免中键缩放时面板盖住上方参数。
 import { app } from "../../scripts/app.js";
-import { createSigmaChart } from "./hxd_shared/sigma_chart.mjs?v=20261223a";
+import { createSigmaChart } from "./hxd_shared/sigma_chart.mjs?v=20261223e";
 
 const NODE_TYPE = "H_SigmaResample";
 const CHART_WIDGET = "hxd_sigma_chart";

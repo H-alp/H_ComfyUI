@@ -12,6 +12,8 @@ HXD changes:
   - node id 孤海-图像差异到遮罩 -> ImageDiffToMask; display name -> "Image Diff To Mask"
   - category -> ⚙️ HXD/🎭 Mask; input keys -> English
   - DESCRIPTION added for the node-info sidebar (beginner guidance)
+  - normalize both inputs to 3-channel RGB before ImageChops.difference so
+    RGB vs RGBA (3 vs 4 channels) no longer raises ValueError: images do not match
 """
 import cv2
 import numpy as np
@@ -52,10 +54,28 @@ class ImageDiffToMask:
     FUNCTION = "calculate_mask"
     CATEGORY = "⚙️ HXD/🎭 Mask"
 
+    @staticmethod
+    def _to_rgb(tensor):
+        """IMAGE 张量 [B,H,W,C] -> RGB PIL（只取前 3 通道；灰度补 3 通道）。
+
+        ImageChops.difference 要求两图 size 与 mode 同时一致；上游可能给出
+        RGBA [B,H,W,4]（如 Qwen-Image-2.1 的 VAE 解码或抠图结果），而另一侧
+        是常规 RGB [B,H,W,3]，若只对齐尺寸仍会因 mode 不同抛
+        "ValueError: images do not match"。统一转 RGB 后仅比较可见色彩差异。
+        """
+        arr = np.clip(tensor[0].detach().cpu().numpy() * 255, 0, 255).astype(np.uint8)
+        if arr.ndim == 2:
+            arr = np.stack([arr, arr, arr], axis=-1)
+        elif arr.shape[-1] < 3:
+            arr = np.repeat(arr[..., :1], 3, axis=-1)
+        else:
+            arr = arr[..., :3]
+        return Image.fromarray(np.ascontiguousarray(arr), "RGB")
+
     def calculate_mask(self, image1, image2, threshold, min_area, fill_holes, expand, feather):
-        # 转换张量为PIL图像
-        img1 = Image.fromarray(np.clip(image1[0].cpu().numpy() * 255, 0, 255).astype(np.uint8))
-        img2 = Image.fromarray(np.clip(image2[0].cpu().numpy() * 255, 0, 255).astype(np.uint8))
+        # 转换张量为 RGB PIL 图像（容忍 3/4 通道混用）
+        img1 = self._to_rgb(image1)
+        img2 = self._to_rgb(image2)
 
         # 确保图像尺寸一致
         if img1.size != img2.size:

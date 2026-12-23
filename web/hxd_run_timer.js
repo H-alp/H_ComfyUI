@@ -1171,10 +1171,25 @@ function installVramMenuTop() {
       hxdToast(ok ? "✓ 模型已卸载" : "✗ 卸载模型失败");
     },
   };
+  const timerItem = {
+    content: "⏱ 添加运行计时器",
+    callback: () => {
+      const LG = (typeof window !== "undefined" && window.LiteGraph) || globalThis.LiteGraph;
+      const node = LG?.createNode?.(NODE_NAME);
+      if (!node) return;
+      const graph = app.canvas?.graph || app.graph;
+      if (!graph) return;
+      const pos = app.canvas?.graph_mouse;
+      node.pos = [pos?.[0] ?? 0, pos?.[1] ?? 0];
+      graph.add(node);
+      graph.change?.();
+      app.canvas.setDirty?.(true, true);
+    },
+  };
   const wrapped = function () {
     const items = orig.apply(this, arguments) || [];
-    // 头部插入「清除显存」「卸载模型」+ 一条分隔线，其后保留全部原生/其他扩展菜单项。
-    return [vramItem, unloadItem, null, ...items];
+    // 头部插入「清除显存」「卸载模型」「添加运行计时器」+ 一条分隔线，其后保留全部原生/其他扩展菜单项。
+    return [vramItem, unloadItem, timerItem, null, ...items];
   };
   Object.defineProperty(proto, "getCanvasMenuOptions", {
     configurable: true, writable: true, value: wrapped,

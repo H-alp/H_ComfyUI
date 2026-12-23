@@ -283,6 +283,29 @@ export function insertPointInLayout(layout, xNorm) {
   return pts;
 }
 
+/** 官方曲线在归一化横向位置 x 处的 PCHIP 求值（首尾钉死）。 */
+export function officialValueAt(x, src) {
+  const official = monotonic(src || []);
+  if (official.length < 2) return 0;
+  const xs = official.map((_, i) => i / (official.length - 1));
+  return pchipEval(xs, official, pchipDerivatives(xs, official), [x])[0];
+}
+
+/**
+ * 把手工点集的 σ 值吸附回官方曲线，保留每个点的横向步位（x 不动）。
+ * 首尾钉死并做单调投影。
+ */
+export function snapLayoutToOfficial(layout, src) {
+  const pts = (layout || []).slice();
+  const official = monotonic(src || []);
+  if (pts.length < 2 || official.length < 2) return pts;
+  const vals = pts.map((p) => officialValueAt(p.x, official));
+  vals[0] = official[0];
+  vals[vals.length - 1] = official[official.length - 1];
+  for (let i = 1; i < vals.length; i++) if (vals[i] > vals[i - 1]) vals[i] = vals[i - 1];
+  return pts.map((p, i) => ({ x: p.x, v: vals[i] }));
+}
+
 function clampNumber(v, lo, hi) {
   return Math.min(hi, Math.max(lo, Number(v) || 0));
 }
@@ -294,6 +317,13 @@ export function formatSigmaLabel(v) {
   if (n >= 1 - 0.0005) return "1";
   if (n <= 0.0005) return "0";
   return n.toFixed(3);
+}
+
+/** 相邻 σ 差值标签：保留 3 位小数，省略前导 0（如 .022 / .415）。 */
+export function formatDeltaLabel(d) {
+  const n = Number(d);
+  if (!Number.isFinite(n) || n <= 0) return ".000";
+  return n.toFixed(3).replace(/^0(?=\.)/, "");
 }
 
 /**
@@ -342,8 +372,8 @@ export function chartDataFromWidgets(getWidget) {
 
 const CSS = `
 .hxd-sg{font:11px/1.3 system-ui,sans-serif;color:#d8d8d8;padding:4px 6px 6px;pointer-events:auto;}
-.hxd-sg-head{display:flex;align-items:center;gap:8px;margin-bottom:3px;}
-.hxd-sg-title{font-weight:600;color:#4aa8ff;}
+.hxd-sg-head{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;margin-bottom:3px;}
+.hxd-sg-title{flex:1 0 100%;font-weight:600;color:#4aa8ff;}
 .hxd-sg-legend{display:flex;gap:10px;margin-left:auto;font-size:10px;color:#b8c4d4;}
 .hxd-sg-lg{display:inline-flex;align-items:center;gap:4px;}
 .hxd-sg-dash{display:inline-block;width:12px;border-top:2px dashed #8d9db2;}
@@ -387,11 +417,19 @@ export function createSigmaChart({ node } = {}) {
   btnReset.className = "hxd-sg-btn";
   btnReset.type = "button";
   btnReset.textContent = "复位";
+  const btnLock = document.createElement("button");
+  btnLock.className = "hxd-sg-btn";
+  btnLock.type = "button";
+  btnLock.textContent = "锁定官方线";
+  const btnDelta = document.createElement("button");
+  btnDelta.className = "hxd-sg-btn on";
+  btnDelta.type = "button";
+  btnDelta.textContent = "步长：开";
   const legend = document.createElement("div");
   legend.className = "hxd-sg-legend";
   legend.innerHTML = '<span class="hxd-sg-lg"><i class="hxd-sg-dash"></i>官方输入</span><span class="hxd-sg-lg"><i class="hxd-sg-solid"></i>重采样输出</span><span class="hxd-sg-lg hxd-sg-lg-manual"><i class="hxd-sg-dot"></i>手工点</span>';
   const legendManual = legend.querySelector?.(".hxd-sg-lg-manual");
-  head.append(title, btnTension, btnReset, legend);
+  head.append(title, btnTension, btnReset, btnLock, btnDelta, legend);
   const canvas = document.createElement("canvas");
   canvas.className = "hxd-sg-canvas";
   canvas.width = 360;
@@ -404,7 +442,7 @@ export function createSigmaChart({ node } = {}) {
   const PAD_L = 30;
   const PAD_R = 12;
   const PAD_T = 18;
-  const PAD_B = 22;
+  const PAD_B = 40; // 底部留白用于相邻 σ 差值（步长）带
   const sxX = (x) => PAD_L + Math.min(1, Math.max(0, Number(x) || 0)) * (W - PAD_L - PAD_R);
   const sx = (i, count) => sxX(count > 1 ? i / (count - 1) : 0);
   const sy = (v) => H - PAD_B - Math.min(1, Math.max(0, Number(v) || 0)) * (H - PAD_T - PAD_B);
@@ -521,6 +559,40 @@ export function createSigmaChart({ node } = {}) {
     };
     labelSeries(srcLayout, "#9aa7b8", true);
     labelSeries(data.layout, "#eef4ff", false, manual ? (i) => manualFlags[i] ? "#ffe08a" : "#eef4ff" : null);
+    if (showDelta && data.layout.length >= 2) {
+      const deltas = data.layout.slice(0, -1).map((p, i) => Math.max(0, p.v - data.layout[i + 1].v));
+      const maxD = Math.max(...deltas);
+      const maxIdx = deltas.indexOf(maxD);
+      const bandY = H - PAD_B + 14;
+      ctx.save();
+      ctx.strokeStyle = "rgba(255,255,255,.10)";
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(PAD_L, H - PAD_B + 2); ctx.lineTo(W - PAD_R, H - PAD_B + 2); ctx.stroke();
+      ctx.fillStyle = "#8d9db2";
+      ctx.font = "10px system-ui,sans-serif";
+      ctx.textAlign = "right";
+      ctx.fillText("Δ", PAD_L - 5, bandY + 3);
+      ctx.font = "9px system-ui,sans-serif";
+      ctx.textAlign = "center";
+      const deltaBoxes = [];
+      const drawDelta = (i) => {
+        const midX = (sxX(data.layout[i].x) + sxX(data.layout[i + 1].x)) / 2;
+        const text = formatDeltaLabel(deltas[i]);
+        const tw = ctx.measureText(text).width;
+        const box = { x0: midX - tw / 2 - 1, x1: midX + tw / 2 + 1 };
+        if (deltaBoxes.some((b) => box.x0 < b.x1 && box.x1 > b.x0)) return;
+        deltaBoxes.push(box);
+        const isMax = i === maxIdx && maxD > 0.02;
+        const isManualSeg = manual && (manualFlags[i] || manualFlags[i + 1]);
+        ctx.fillStyle = isMax ? "rgba(255,157,107,.14)" : "transparent";
+        if (isMax) ctx.fillRect(box.x0 - 2, bandY - 9, box.x1 - box.x0 + 4, 12);
+        ctx.fillStyle = isMax ? "#ff9d6b" : isManualSeg ? "#ffe08a" : "#7fb3d9";
+        ctx.fillText(text, midX, bandY);
+      };
+      drawDelta(maxIdx);
+      for (let i = 0; i < deltas.length; i++) if (i !== maxIdx) drawDelta(i);
+      ctx.restore();
+    }
     if (manual && cursor && cursor.x >= PAD_L && cursor.x <= W - PAD_R
         && cursor.y >= PAD_T && cursor.y <= H - PAD_B) {
       ctx.save();
@@ -537,10 +609,13 @@ export function createSigmaChart({ node } = {}) {
     }
     const n = data.out.length;
     title.textContent = manual
-      ? `Sigma 手工 · ${n - 1} 步（点击加点 / 按住点拖动 / 右键删点）`
-      : `Sigma 调度折线 · 官方 ${data.src.length} 点 → ${data.steps} 步 ${data.mode}`;
-    btnTension.style.display = manual ? "inline-flex" : "none";
+      ? `Sigma 手工 · ${n - 1} 步（${lockOfficial ? "锁定官方线" : "自由拖动"} / 点击加点 / 按住点拖动 / 右键删点）`
+      : `Sigma 调度折线 · 官方 ${Math.max(1, data.src.length - 1)} 点 → ${data.steps} 步 ${data.mode}`;
+    btnTension.style.display = manual && !lockOfficial ? "inline-flex" : "none";
     btnReset.style.display = manual ? "inline-flex" : "none";
+    btnLock.style.display = manual ? "inline-flex" : "none";
+    btnLock.textContent = lockOfficial ? "自由拖动" : "锁定官方线";
+    btnLock.classList?.toggle("on", lockOfficial);
     if (legendManual) legendManual.style.display = manual ? "inline-flex" : "none";
     btnTension.classList?.toggle("on", tensionLink);
     btnTension.textContent = `张力联动：${tensionLink ? "开" : "关"}`;
@@ -594,6 +669,8 @@ export function createSigmaChart({ node } = {}) {
   let hoverIndex = -1;
   let cursor = null;
   let tensionLink = false;
+  let lockOfficial = false;
+  let showDelta = true;
   const onPointerDown = (e) => {
     if (currentData().mode !== "manual" || e.button === 2) return;
     const { x, y } = localPoint(e);
@@ -613,7 +690,8 @@ export function createSigmaChart({ node } = {}) {
       return;
     }
     if (x < PAD_L || x > W - PAD_R || y < PAD_T || y > H - PAD_B) return;
-    writeManualLayout(insertPointInLayout(layout, pxToT(x)));
+    const inserted = insertPointInLayout(layout, pxToT(x));
+    writeManualLayout(lockOfficial ? snapLayoutToOfficial(inserted, currentData().src) : inserted);
     draw();
   };
   const onPointerMove = (e) => {
@@ -630,7 +708,11 @@ export function createSigmaChart({ node } = {}) {
     dragMoved = true;
     const layout = currentData().layout.slice();
     if (dragIndex <= 0 || dragIndex >= layout.length - 1) { dragIndex = -1; dragMoved = false; return; }
-    writeManualLayout(movePointInLayout(layout, dragIndex, pxToT(x), pyToV(y), tensionLink));
+    const data = currentData();
+    const nx = pxToT(x);
+    const nv = lockOfficial ? officialValueAt(nx, data.src) : pyToV(y);
+    const moved = movePointInLayout(layout, dragIndex, nx, nv, !lockOfficial && tensionLink);
+    writeManualLayout(lockOfficial ? snapLayoutToOfficial(moved, data.src) : moved);
   };
   const onPointerUp = (e) => {
     if (dragIndex >= 0) {
@@ -663,6 +745,17 @@ export function createSigmaChart({ node } = {}) {
       writeManualLayout(src.map((v, i) => ({ x: i / (src.length - 1), v })));
     }
   };
+  const onLockToggle = () => {
+    if (currentData().mode !== "manual") return;
+    lockOfficial = !lockOfficial;
+    if (lockOfficial) {
+      const data = currentData();
+      if (data.layout.length >= 2) {
+        writeManualLayout(snapLayoutToOfficial(data.layout, data.src));
+      }
+    }
+    draw();
+  };
   canvas.addEventListener("pointerdown", onPointerDown);
   canvas.addEventListener("pointermove", onPointerMove);
   canvas.addEventListener("pointerup", onPointerUp);
@@ -674,8 +767,16 @@ export function createSigmaChart({ node } = {}) {
     tensionLink = !tensionLink;
     draw();
   };
+  const onDeltaToggle = () => {
+    showDelta = !showDelta;
+    btnDelta.textContent = showDelta ? "步长：开" : "步长：关";
+    btnDelta.classList?.toggle("on", showDelta);
+    draw();
+  };
   btnTension.addEventListener("click", onTensionToggle);
   btnReset.addEventListener("click", onReset);
+  btnLock.addEventListener("click", onLockToggle);
+  btnDelta.addEventListener("click", onDeltaToggle);
 
   const syncStepsFromSigmas = () => {
     const n = stepsFromSigmas(getVal("sigmas", ""));
@@ -744,6 +845,8 @@ export function createSigmaChart({ node } = {}) {
     canvas.removeEventListener("contextmenu", onContextMenu);
     btnTension.removeEventListener("click", onTensionToggle);
     btnReset.removeEventListener("click", onReset);
+    btnLock.removeEventListener("click", onLockToggle);
+    btnDelta.removeEventListener("click", onDeltaToggle);
     ro?.disconnect();
     resizeListeners.clear();
   };

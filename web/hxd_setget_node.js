@@ -113,13 +113,13 @@ let _resolvingPrompt = 0;
 const _feedbackGetters = new Map();
 
 function getDisablePrefix() {
-	return app.ui.settings.getSettingValue("KJNodes.disablePrefix") ?? false;
+	return app.ui.settings.getSettingValue("HXD.disablePrefix") ?? false;
 }
 function prefixedTitle(prefix, name) {
 	return (getDisablePrefix() ? "" : prefix + "_") + name;
 }
 function autoColor(node, type) {
-	if (!app.ui.settings.getSettingValue("KJNodes.nodeAutoColor")) return;
+	if (!app.ui.settings.getSettingValue("HXD.nodeAutoColor")) return;
 	if (type === '*') { node.color = null; node.bgcolor = null; }
 	else setColorAndBgColor(node, type);
 }
@@ -147,7 +147,7 @@ let _forceShowAllLinks = false;
 
 function getShowLinksMode() {
 	if (_forceShowAllLinks) return "always";
-	return app.ui.settings.getSettingValue("KJNodes.showSetGetLinks") ?? "never";
+	return app.ui.settings.getSettingValue("HXD.showSetGetLinks") ?? "never";
 }
 const LGraphNode = LiteGraph.LGraphNode
 
@@ -763,7 +763,7 @@ app.registerExtension({
 						}
 						if (this.widgets[0].value === '' || this.widgets[0].value === '*'){
 							// Determine the initial widget value based on naming setting
-							const namingMode = app.ui.settings.getSettingValue("KJNodes.setGetNaming") ?? "empty";
+							const namingMode = app.ui.settings.getSettingValue("HXD.setGetNaming") ?? "empty";
 							if (namingMode !== "empty") {
 								const link = getLink(this.graph, this.inputs[0]?.link);
 								const sourceNode = link ? this.graph.getNodeById(link.origin_id) : null;
@@ -1064,7 +1064,7 @@ app.registerExtension({
 					get: () => {
 						if (!this.graph) return [];
 						let filterType = null;
-						if (app.ui.settings.getSettingValue("KJNodes.filterGetNodeOptions") !== false
+						if (app.ui.settings.getSettingValue("HXD.filterGetNodeOptions") !== false
 							&& this.outputs[0]?.links?.length) {
 							const linkId = this.outputs[0].links[0];
 							const link = getLink(this.graph, linkId);
@@ -1370,18 +1370,18 @@ app.registerExtension({
 	name: "KJNodes.SetGetUI",
 	settings: [
 		{
-			id: "KJNodes.setGetNaming",
+			id: "HXD.setGetNaming",
 			name: "Default SetNode widget value",
-			category: ["KJNodes", "Set & Get", "Default SetNode widget value"],
+			category: ["HXD", "Set & Get", "Default SetNode widget value"],
 			tooltip: "Initial Constant value when a Set node is first connected to a slot",
 			type: "combo",
 			options: ["empty", "slot name", "slot name (lowercase)", "slot name (UPPERCASE)"],
 			defaultValue: "empty",
 		},
 		{
-			id: "KJNodes.showSetGetLinks",
+			id: "HXD.showSetGetLinks",
 			name: "Show links",
-			category: ["KJNodes", "Set & Get", "Show links"],
+			category: ["HXD", "Set & Get", "Show links"],
 			tooltip: "When to show virtual links between Set/Get pairs",
 			type: "combo",
 			options: ["never", "selected", "always"],
@@ -1389,33 +1389,33 @@ app.registerExtension({
 			onChange: () => app.canvas?.setDirty(true, true),
 		},
 		{
-			id: "KJNodes.nodeAutoColor",
+			id: "HXD.nodeAutoColor",
 			name: "Auto-color nodes",
-			category: ["KJNodes", "Set & Get", "Auto-color nodes"],
+			category: ["HXD", "Set & Get", "Auto-color nodes"],
 			tooltip: "Automatically color Set/Get nodes based on their connection type",
 			type: "boolean",
 			defaultValue: true,
 		},
 		{
-			id: "KJNodes.disablePrefix",
+			id: "HXD.disablePrefix",
 			name: "Disable Set_/Get_ prefix",
-			category: ["KJNodes", "Set & Get", "Disable Set_/Get_ prefix"],
+			category: ["HXD", "Set & Get", "Disable Set_/Get_ prefix"],
 			tooltip: "Prevents automatically adding Set_ and Get_ prefixes to node titles",
 			defaultValue: false,
 			type: "boolean",
 		},
 		{
-			id: "KJNodes.shiftMiddleClickSetGet",
+			id: "HXD.shiftMiddleClickSetGet",
 			name: "Shift+middle-click creates Set/Get",
-			category: ["KJNodes", "Set & Get", "Shift+middle-click creates Set/Get"],
+			category: ["HXD", "Set & Get", "Shift+middle-click creates Set/Get"],
 			tooltip: "Shift+middle-click on a slot creates a connected SetNode (output) or GetNode (input) instead of Reroute",
 			type: "boolean",
 			defaultValue: true,
 		},
 		{
-			id: "KJNodes.middleClickSetGet",
+			id: "HXD.middleClickSetGet",
 			name: "Middle-click creates Set/Get",
-			category: ["KJNodes", "Set & Get", "Middle-click creates Set/Get"],
+			category: ["HXD", "Set & Get", "Middle-click creates Set/Get"],
 			tooltip: "Middle-click on a slot creates Set/Get instead of Reroute (overrides core behavior)",
 			type: "boolean",
 			defaultValue: false,
@@ -1600,17 +1600,17 @@ app.registerExtension({
 		};
 
 		app.ui.settings.addSetting({
-			id: "KJNodes.filterGetNodeOptions",
+			id: "HXD.filterGetNodeOptions",
 			name: "Filter Get node options by type",
-			category: ["KJNodes", "Set & Get", "Filter Get node options by type"],
+			category: ["HXD", "Set & Get", "Filter Get node options by type"],
 			tooltip: "When a Get node is connected, only show Set nodes with compatible types in the dropdown",
 			type: "boolean",
 			defaultValue: true,
 		});
 		app.ui.settings.addSetting({
-			id: "KJNodes.convertAllSetGet",
+			id: "HXD.convertAllSetGet",
 			name: "Convert ALL Set/Get to links",
-			category: ["KJNodes", "Set & Get", "Convert ALL Set/Get to links"],
+			category: ["HXD", "Set & Get", "Convert ALL Set/Get to links"],
 			tooltip: "Replaces all Set/Get node pairs with direct links, including across subgraph boundaries (irreversible)",
 			type: () => {
 				const btn = document.createElement("button");
@@ -1642,8 +1642,8 @@ app.registerExtension({
 			_fromMiddleClick = true;
 			_lastMiddleClickShift = !!e.shiftKey;
 			const wantSetGet = _lastMiddleClickShift
-				? app.ui.settings.getSettingValue("KJNodes.shiftMiddleClickSetGet") ?? true
-				: app.ui.settings.getSettingValue("KJNodes.middleClickSetGet") ?? false;
+				? app.ui.settings.getSettingValue("HXD.shiftMiddleClickSetGet") ?? true
+				: app.ui.settings.getSettingValue("HXD.middleClickSetGet") ?? false;
 			const saved = LiteGraph.middle_click_slot_add_default_node;
 			if (wantSetGet) {
 				LiteGraph.middle_click_slot_add_default_node = true;
@@ -1661,8 +1661,8 @@ app.registerExtension({
 			if (!_fromMiddleClick) return origCreateDefault.call(this, optPass);
 			_fromMiddleClick = false;
 			const wantSetGet = _lastMiddleClickShift
-				? app.ui.settings.getSettingValue("KJNodes.shiftMiddleClickSetGet") ?? true
-				: app.ui.settings.getSettingValue("KJNodes.middleClickSetGet") ?? false;
+				? app.ui.settings.getSettingValue("HXD.shiftMiddleClickSetGet") ?? true
+				: app.ui.settings.getSettingValue("HXD.middleClickSetGet") ?? false;
 			if (!wantSetGet) return origCreateDefault.call(this, optPass);
 
 			const isFrom = optPass.nodeFrom && optPass.slotFrom !== null;
@@ -1857,17 +1857,17 @@ app.registerExtension({
 	name: "KJNodes.Contextmenu",
 	settings: [
 		{
-			id: "KJNodes.helpPopup",
+			id: "HXD.helpPopup",
 			name: "Help popups",
-			category: ["KJNodes", "General", "Help popups"],
-			tooltip: "Show help popups when hovering over KJNodes",
+			category: ["HXD", "General", "Help popups"],
+			tooltip: "Show help popups when hovering over Set/Get nodes",
 			defaultValue: true,
 			type: "boolean",
 		},
 		{
-			id: "KJNodes.showSetGetInConnectionMenu",
+			id: "HXD.showSetGetInConnectionMenu",
 			name: "Show Set/Get in connection menu",
-			category: ["KJNodes", "Set & Get", "Show Set/Get in connection menu"],
+			category: ["HXD", "Set & Get", "Show Set/Get in connection menu"],
 			tooltip: "Add Set/Get entries to the slot connection menu (next to Add Reroute)",
 			type: "boolean",
 			defaultValue: true,
@@ -1928,7 +1928,7 @@ app.registerExtension({
 
 		// Inject "Add SetNode" / "Add GetNode" into the slot connection dropdown menu.
 		app.canvas.showConnectionMenu = function(optPass) {
-			const showSetGet = app.ui.settings.getSettingValue("KJNodes.showSetGetInConnectionMenu") ?? true;
+			const showSetGet = app.ui.settings.getSettingValue("HXD.showSetGetInConnectionMenu") ?? true;
 			if (!showSetGet) return origShowConnectionMenu(optPass);
 
 			const isFrom = optPass.nodeFrom && optPass.slotFrom != null;

@@ -5,6 +5,13 @@
 # Comfyui-Spectrum-Qwen2.1 implementation by awdqwdasdg.
 #
 # SPDX-License-Identifier: GPL-3.0-only
+#
+# MODIFIED FROM UPSTREAM (2026-12-21): HXD tuned defaults for 25-step er_sde
+# (warmup_steps 8->5, max_consecutive_forecasts 2->1, detail_guard_steps 8->4,
+# with matching tooltips) and added the `preset` widget for one-click parameter
+# presets. Menu category is overridden in nodes/spectrum_moss_bridge.py.
+# Upstream: https://github.com/Rkkss/ComfyUI-Spectrum-MOSS (GPL-3.0-only);
+# unmodified upstream texts are kept in this folder alongside this file.
 
 """
 @author: Rkkss

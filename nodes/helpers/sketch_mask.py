@@ -16,14 +16,15 @@
 铁律：
   - paint 缺失 / 坏数据一律吞掉退回旧路径，绝不抛异常（抛了被 1.59 验证层吞成 NaN → 全图重跑）。
   - 一切输入（base64、blur、fillHoles）不可信，尺寸/值域全部门禁。
-  - 模糊用 PIL 对 RGBA 逐通道做 premultiplied 羽化（避免透明区黑边）；
+  - 模糊全链路统一走 _blur_float（float32 高斯，RGB 与 mask 同一实现）：
+    RGB 在 premultiplied 空间模糊后除 alpha 还原真实色（避免透明区黑边）；
     补洞填充笔迹围成的封闭区域（不计大小），RGB 与 mask 同形同步填，防黑斑。
 """
 import base64
 import io
 
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image
 
 from .sketch_engine import build_mask
 
@@ -130,22 +131,58 @@ def decode_paint_mask(data_url, width, height):
         return None
 
 
-def _blur_channel(ch, px):
-    """单通道 0..1 float 高斯模糊（PIL，零额外依赖）。失败原样返回。"""
+def _blur_float(ch, px):
+    """单通道 float32 高斯模糊（scipy 优先，纯 numpy 可分离卷积兜底）。
+
+    RGB 笔迹（premultiplied 后除 alpha 还原）与所有 MASK 羽化共用此内核，
+    保证 mask 与 rgb 的模糊算法、边界与精度完全一致。
+    """
     px = float(px)
     if px <= 0:
         return ch
+    ch = np.asarray(ch, dtype=np.float32)
     try:
-        pim = Image.fromarray((np.clip(ch, 0, 1) * 255).astype(np.uint8), "L")
-        pim = pim.filter(ImageFilter.GaussianBlur(radius=px))
-        return np.asarray(pim, dtype=np.float32) / 255.0
+        from scipy import ndimage as _nd
+        return np.asarray(_nd.gaussian_filter(ch, sigma=px, mode="reflect"), dtype=np.float32)
+    except Exception:
+        pass
+    # 与 scipy.gaussian_filter 默认 truncate=4.0 同核宽，保证兜底与 scipy 数值一致
+    radius = max(1, int(round(px * 4)))
+    x = np.arange(-radius, radius + 1, dtype=np.float32)
+    k = np.exp(-(x * x) / (2.0 * px * px))
+    k /= k.sum()
+    # pad 不能超过对应边长 - 1，小图 + 大 blur 时按边长钳制核半径，避免 padding 抛错
+    rx = min(radius, max(0, ch.shape[1] - 1))
+    ry = min(radius, max(0, ch.shape[0] - 1))
+    kx = k[radius - rx:radius + rx + 1] if rx else np.ones(1, dtype=np.float32)
+    ky = k[radius - ry:radius + ry + 1] if ry else np.ones(1, dtype=np.float32)
+    kx /= kx.sum()
+    ky /= ky.sum()
+    # numpy symmetric 与 scipy mode="reflect" 边界语义一致（边界像素重复）
+    p = np.pad(ch, ((0, 0), (rx, rx)), mode="symmetric")
+    tmp = np.zeros_like(ch)
+    for i, w in enumerate(kx):
+        tmp += w * p[:, i:i + ch.shape[1]]
+    p2 = np.pad(tmp, ((ry, ry), (0, 0)), mode="symmetric")
+    out = np.zeros_like(ch)
+    for i, w in enumerate(ky):
+        out += w * p2[i:i + ch.shape[0], :]
+    return out
+
+
+def _blur_channel(ch, px):
+    """单通道 0..1 float 高斯模糊：与 RGB 笔迹共用 _blur_float，全链路一致。失败原样返回。"""
+    try:
+        return _blur_float(np.clip(ch, 0.0, 1.0), px)
     except Exception:
         return ch
 
 
 def prepare_rgba(layer, blur):
-    """对 RGBA 层做 premultiplied 高斯模糊：RGB 与 alpha 同步羽化，避免透明区黑边。
+    """premultiplied 高斯模糊后先除 alpha 还原真实 RGB，再交给补洞：避免透明区黑边。
 
+    先在 premultiplied 空间用 float32 模糊 RGB 与 alpha，再 unpremultiply（premul / a2），
+    这样「除一下」不丢精度；补洞在之后执行，拿到的已是真实笔迹色而非透明黑。
     layer (H,W,4) float 0..1 -> 同形状 float 0..1。
     """
     if layer is None:
@@ -157,8 +194,8 @@ def prepare_rgba(layer, blur):
     a = np.clip(out[..., 3:4], 0.0, 1.0)
     premul = np.clip(out[..., :3], 0.0, 1.0) * a
     for c in range(3):
-        premul[..., c] = _blur_channel(premul[..., c], blur)
-    a2 = np.clip(_blur_channel(a[..., 0], blur), 0.0, 1.0)
+        premul[..., c] = _blur_float(premul[..., c], blur)
+    a2 = np.clip(_blur_float(a[..., 0], blur), 0.0, 1.0)
     denom = np.maximum(a2, 1e-4)[..., None]
     out[..., :3] = np.clip(premul / denom, 0.0, 1.0)
     out[..., 3] = a2
@@ -207,29 +244,58 @@ def _fill_enclosed(m_bool):
     return ~outside
 
 
-def _apply_fill_holes(painted, cfg):
-    """补洞：填掉笔迹围成的封闭区域，保留原羽化边缘；返回 0..1 float 同形状。
+def _hole_fill_map(painted, cfg, raw=None):
+    """补洞：返回 (补洞后 alpha, 封闭区 bool 掩码【含笔迹本体】)。
 
-    RGB 合成与 mask 派生共用本函数，确保两者形状/边缘完全一致——否则补洞后
-    mask 填了洞而 RGB 没填，用户看到「RGB 结果与输出遮罩不同」。
+    与旧实现「只填 added = filled & ~binary」的区别：整个封闭区（含边界笔迹与
+    内部已有线条）都必须被统一覆盖，否则补洞后仍在轮廓处残留一圈深色/白边，
+    用户看到「补洞没完全覆盖」。羽化施加在【整个封闭区】上而非单独 added，
+    洞内与笔迹交界不会出现「洞比笔迹亮」的暗环。
+
+    raw 为未模糊的原始笔迹 alpha：闭合判定必须基于 raw 且用低阈值，否则模糊羽化
+    会把细笔迹中心 alpha 压到 0.5 以下，binary 断裂/消失导致补洞失效、留下黑边。
     """
+    # painted 常是 RGBA 第 4 通道的 strides=4 非连续视图；scipy binary_fill_holes
+    # 对非连续 bool 视图在这些 stride 上写回会踩到源数组，造成「单测填了、合成没填」
+    # 的幽灵结果。强制连续副本彻底断开别名。
+    src = np.ascontiguousarray(painted, dtype=np.float32)
+    empty = np.zeros(src.shape, dtype=bool)
     if not cfg.get("fill_holes"):
-        return painted
+        return src, empty
     try:
-        # painted 常是 RGBA 第 4 通道的 strides=4 非连续视图；scipy binary_fill_holes
-        # 对非连续 bool 视图在这些 stride 上写回会踩到源数组，造成「单测填了、合成没填」
-        # 的幽灵结果。强制连续副本彻底断开别名。
-        src = np.ascontiguousarray(painted, dtype=np.float32)
-        binary = src > 0.5
+        seed = np.ascontiguousarray(raw if raw is not None else src, dtype=np.float32)
+        binary = seed > 0.02  # 原始笔迹只要存在就算闭合边界，不受羽化压低影响
         filled = _fill_enclosed(binary)
-        added = filled.astype(np.float32) - binary.astype(np.float32)  # 仅洞内新增像素
-        if added.any():
-            feather = cfg.get("blur", 0) if cfg.get("blur", 0) > 0 else 1.0
-            added_soft = _blur_channel(np.clip(added, 0, 1), feather)
-            return np.maximum(src, added_soft)
+        if not filled.any():
+            return src, empty
+        feather = cfg.get("blur", 0) if cfg.get("blur", 0) > 0 else 1.0
+        soft = _blur_float(filled.astype(np.float32), feather)
+        peak = float(soft.max())
+        if peak > 0:
+            # 归一化保证洞心与笔迹主体实心 1，同时保留外边缘羽化过渡
+            soft = np.clip(soft / peak, 0.0, 1.0)
+        return np.maximum(src, soft), filled
     except Exception:
         pass
-    return painted
+    return src, empty
+
+
+def _apply_fill_holes(painted, cfg, raw=None):
+    """兼容包装：只返回补洞后 alpha（RGB 合成与 mask 派生同形同步）。"""
+    a_plane, _ = _hole_fill_map(painted, cfg, raw)
+    return a_plane
+
+
+def _dominant_color(rgb, solid):
+    """从不透明笔迹像素取主色（16 级量化众数桶内均值），避免多色笔迹平均成灰。"""
+    if not solid.any():
+        return np.ones(3, dtype=np.float32)
+    cols = rgb[solid]
+    keys = np.round(np.clip(cols, 0.0, 1.0) * 15).astype(np.int32)
+    packed = keys[..., 0] * 256 + keys[..., 1] * 16 + keys[..., 2]
+    vals, counts = np.unique(packed, return_counts=True)
+    top = vals[int(np.argmax(counts))]
+    return cols[packed == top].mean(axis=0).astype(np.float32)
 
 
 def apply_rgb_to_image(image_np, cfg, width, height):
@@ -240,26 +306,32 @@ def apply_rgb_to_image(image_np, cfg, width, height):
     """
     if cfg is None or not cfg["has_rgb"]:
         return image_np
-    layer = decode_rgba_layer(cfg["data"], width, height)
-    if layer is None:
+    raw_layer = decode_rgba_layer(cfg["data"], width, height)
+    if raw_layer is None:
         return image_np
-    layer = prepare_rgba(layer, cfg["blur"])
+    raw_a = np.ascontiguousarray(raw_layer[..., 3], dtype=np.float32)
+    layer = prepare_rgba(raw_layer, cfg["blur"])
     if layer.shape[:2] != image_np.shape[:2]:
         return image_np
     orig_a = layer[..., 3]
-    a_plane = np.clip(_apply_fill_holes(orig_a, cfg), 0.0, 1.0)
+    a_plane, filled = _hole_fill_map(orig_a, cfg, raw=raw_a)
+    a_plane = np.clip(a_plane, 0.0, 1.0)
     a = a_plane[..., None]
     rgb = layer[..., :3]
-    # 补洞填进来的像素原本 alpha≈0、RGB 未定义（透明黑），直接合成会得到黑斑。
-    # 用不透明笔迹像素的加权平均色（主色）填充这些洞，保持笔画颜色一致。
-    if cfg.get("fill_holes") and a_plane is not orig_a:
-        solid = orig_a > 0.8
+    # 补洞填进来的像素、低 alpha 羽化边缘，以及封闭区内部残留的笔迹线，原本 RGB
+    # 未定义（透明黑）或经反除放大量化误差，直接合成会出现黑边/黑斑/内部线条。
+    # 用未模糊笔迹的主色（众数桶，抗多色混合发灰）统一覆盖，保证补洞完全覆盖。
+    if cfg.get("fill_holes") or cfg.get("blur", 0) > 0:
+        solid = raw_a > 0.8
+        if not solid.any():
+            solid = raw_a > 0.02
         if solid.any():
-            main = np.mean(rgb[solid], axis=0)
-            hole = (a_plane > 0.05) & (orig_a < 0.05)
-            if hole.any():
+            main = _dominant_color(raw_layer[..., :3], solid)
+            weak = (a_plane > 0.02) & (orig_a < 0.8)
+            cover = (weak | filled) if cfg.get("fill_holes") else weak
+            if cover.any():
                 rgb = rgb.copy()
-                rgb[hole] = main
+                rgb[cover] = main
     out = image_np * (1.0 - a) + rgb * a
     return np.clip(np.nan_to_num(out, nan=0.0, posinf=1.0, neginf=0.0), 0.0, 1.0)
 
@@ -283,16 +355,19 @@ def build_final_mask(width, height, marks, paint=None, marks_blur=0.0):
     if cfg is None:
         return base_mask
 
+    raw_painted = None
     if cfg["has_rgb"]:
         layer = decode_rgba_layer(cfg["data"], width, height)
         if layer is None:
             return base_mask
+        raw_painted = np.ascontiguousarray(layer[..., 3], dtype=np.float32)
         layer = prepare_rgba(layer, cfg["blur"])  # 模糊已在 RGB 合成时同样施加
         painted = layer[..., 3]
     else:
         painted = decode_paint_mask(cfg["data"], width, height)
         if painted is None:
             return base_mask
+        raw_painted = np.ascontiguousarray(painted, dtype=np.float32)
         if cfg["blur"] > 0:
             painted = _blur_channel(painted, cfg["blur"])
 
@@ -301,5 +376,6 @@ def build_final_mask(width, height, marks, paint=None, marks_blur=0.0):
     painted = np.clip(np.nan_to_num(painted, nan=0.0, posinf=1.0, neginf=0.0), 0.0, 1.0)
     # 补洞与 RGB 合成共用同一函数：既保留羽化边缘（不再二值化硬切），又保证
     # RGB 与 mask 同形（补洞同时作用于两者，用户不再看到「RGB 与遮罩不同」）。
-    painted = _apply_fill_holes(painted, cfg)
+    # 传入未模糊的 raw_painted 作闭合判定，避免大羽化把细笔迹抹断造成补洞失效。
+    painted, _ = _hole_fill_map(painted, cfg, raw=raw_painted)
     return np.maximum(base_mask, painted)

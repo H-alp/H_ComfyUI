@@ -32,7 +32,8 @@ from .layout_bbox import NODE_CLASS_MAPPINGS as _LAYOUT_BBOX, NODE_DISPLAY_NAME_
 # 自研：画布背板 / 便签（Nuke Backdrop 风格，纯前端视觉节点 + 状态序列化）
 from .backdrop import NODE_CLASS_MAPPINGS as _BACKDROP, NODE_DISPLAY_NAME_MAPPINGS as _BACKDROP_N
 from .enum_combo import NODE_CLASS_MAPPINGS as _ENUM, NODE_DISPLAY_NAME_MAPPINGS as _ENUM_N
-from .viggle_sigmas import NODE_CLASS_MAPPINGS as _VIGGLE, NODE_DISPLAY_NAME_MAPPINGS as _VIGGLE_N
+# Qwen-Image-2.1-viggle-turbo 完整归档（Qwen Research License，非商用）+ HXD 桥接
+from .viggle_turbo_bridge import NODE_CLASS_MAPPINGS as _VIGGLE, NODE_DISPLAY_NAME_MAPPINGS as _VIGGLE_N
 from .qwen_text_encode import NODE_CLASS_MAPPINGS as _QWEN, NODE_DISPLAY_NAME_MAPPINGS as _QWEN_N
 from .h_qwen_prompt_optimizer import NODE_CLASS_MAPPINGS as _H_QWEN_OPT, NODE_DISPLAY_NAME_MAPPINGS as _H_QWEN_OPT_N
 # ComfyUI-MOSS-QwenVL-Layout 移植（MIT）：人工画框→Qwen-VL 逐框反推内容/文字样式/主体词，输出通用 JSON + MOSS 布局 JSON
@@ -108,6 +109,8 @@ from .h_waveform_analysis import NODE_CLASS_MAPPINGS as _H_WAVEFORM, NODE_DISPLA
 from .h_vectorscope_analysis import NODE_CLASS_MAPPINGS as _H_VECTORSCOPE, NODE_DISPLAY_NAME_MAPPINGS as _H_VECTORSCOPE_N
 # 自研：Sigma 重采样（从已有 sigma 推演不同采样步数的候选调度）
 from .sigma_resample import NODE_CLASS_MAPPINGS as _SIGMA_RESAMPLE, NODE_DISPLAY_NAME_MAPPINGS as _SIGMA_RESAMPLE_N
+# 自研：单图黑底白字标签（与图像拼接标签共用 helpers/image_label.py）
+from .h_label import NODE_CLASS_MAPPINGS as _H_LABEL, NODE_DISPLAY_NAME_MAPPINGS as _H_LABEL_N
 
 NODE_CLASS_MAPPINGS = {}
 NODE_DISPLAY_NAME_MAPPINGS = {}
@@ -153,7 +156,7 @@ for _m, _n in ((_CROP, _CROP_N), (_INPAINT, _INPAINT_N), (_OUTPAINT, _OUTPAINT_N
                (_H_COLOR_CORRECT, _H_COLOR_CORRECT_N), (_H_CURVE_GRADE, _H_CURVE_GRADE_N),
                (_H_HISTOGRAM, _H_HISTOGRAM_N),
                (_H_WAVEFORM, _H_WAVEFORM_N), (_H_VECTORSCOPE, _H_VECTORSCOPE_N),
-               (_SIGMA_RESAMPLE, _SIGMA_RESAMPLE_N)):
+               (_SIGMA_RESAMPLE, _SIGMA_RESAMPLE_N), (_H_LABEL, _H_LABEL_N)):
     NODE_CLASS_MAPPINGS.update(_m)
     NODE_DISPLAY_NAME_MAPPINGS.update(_n)
 

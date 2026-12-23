@@ -1395,13 +1395,20 @@ function createPreview(node) {
     return originalRemoved?.apply(this, arguments);
   };
 
-  // 回填蒙版参数到滑块：顶层 blur 优先，老 state 回退 paint.blur（后端零回归不受影响）
-  state.blurRadius = Math.max(0, Math.min(32, Number(saved.blur ?? state.savedPaint?.blur ?? 0) || 0));
-  blurSlider.input.value = state.blurRadius; blurSlider.pv.textContent = String(state.blurRadius);
-  if (state.savedPaint) {
-    state.fillHoles = state.savedPaint.fillHoles === true;
-    fillCheck.checked = state.fillHoles;
+  // 回填模糊/补洞参数：createPreview 与 onConfigure 共用同一函数，保证界面滑杆/数值
+  // 与内部 state.blurRadius 永不漂移（否则重启后界面显示 0、执行却用旧模糊值）。
+  // 顶层 blur 优先，老 state 回退 paint.blur（后端零回归不受影响）。
+  function syncPaintParams(src) {
+    state.blurRadius = Math.max(0, Math.min(32, Number(src?.blur ?? state.savedPaint?.blur ?? 0) || 0));
+    blurSlider.input.value = String(state.blurRadius);
+    blurSlider.pv.textContent = String(state.blurRadius);
+    if (state.savedPaint) {
+      state.fillHoles = state.savedPaint.fillHoles === true;
+      fillCheck.checked = state.fillHoles;
+    }
   }
+  syncPaintParams(saved);
+  state.syncPaintParams = syncPaintParams;
   state.renderList = renderList; state.renderStrokeList = renderStrokeList;
   state.markTools = markTools; state.commit = commit;
   state.undo = undo; state.redo = redo; state.clearCurrent = clearCurrent; state.draw = draw;
@@ -1438,10 +1445,9 @@ app.registerExtension({
         const restored = injectedState(this);
         s.marks = restored.marks; s.removeMarks = restored.removeMarks; s.promptOn = restored.promptOn;
         s.savedPaint = restored.paint || null;
-        // 顶层 blur 优先；老 state 无顶层字段时回退 paint.blur（逐位兼容）
-        s.blurRadius = Math.max(0, Math.min(32, Number(restored.blur ?? s.savedPaint?.blur ?? 0) || 0));
+        // 同步内部值与模糊/补洞界面（顶层 blur 优先，老 state 回退 paint.blur）
+        s.syncPaintParams(restored);
         if (s.savedPaint) {
-          s.fillHoles = s.savedPaint.fillHoles === true;
           s.maskRestored = false;   // 允许图像加载后重新载入笔迹
         }
         s.strokes = (restored.paint?.strokes || []).filter((x) => x && Array.isArray(x.pts));
