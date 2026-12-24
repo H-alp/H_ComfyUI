@@ -38,6 +38,7 @@ licence. Every other file is part of WAS Node Suite and under its licence.
 | `Code/Code Reviewer.md` | [openai/codex](https://github.com/openai/codex), `codex-rs/core/review_prompt.md`; [obra/superpowers](https://github.com/obra/superpowers), `skills/requesting-code-review/code-reviewer.md`. Copyright (c) 2025 Jesse Vincent | `b4123b7`, `22f0b46` | Apache-2.0, MIT | yes, below |
 | `Code/Code Reviser.md` | [obra/superpowers](https://github.com/obra/superpowers), `skills/receiving-code-review/SKILL.md`. Copyright (c) 2025 Jesse Vincent; [Aider-AI/aider](https://github.com/Aider-AI/aider), `aider/coders/base_prompts.py` and `aider/coders/editblock_prompts.py` | `22f0b46`, `5dc9490` | MIT, Apache-2.0 | yes, below |
 | `MAGI-2/magi-2-prompt-writer/SKILL.md`, `MAGI-2/magi-2-prompt-writer/references/*.md`, eight files | [SandAI-org/MAGI-2-preview](https://github.com/SandAI-org/MAGI-2-preview), `inference/prompt_enhancement/prompts/t2v.md` and `i2v.md`, and the caption form of `assets/sample_000.txt`. Copyright (c) 2026 SandAI | `f68a0f9` | Apache-2.0 | yes, below |
+| `Ideogram 4.6/text_to_image_v1.txt`, `Ideogram 4.6/image_to_image_v1.txt` | [ideogram-oss/ideogram4.6](https://github.com/ideogram-oss/ideogram4.6), `src/ideogram4/magic_prompt_system_prompts/` | `c485a7c` | Apache-2.0 | no |
 
 ## Changes
 

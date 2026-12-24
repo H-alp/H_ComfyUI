@@ -1,6 +1,6 @@
 # WAS 系统提示词库索引
 
-共 138 个提示词文件。先按模型族定位，再读取对应文件的完整正文并严格遵循其中指令。
+共 140 个提示词文件。先按模型族定位，再读取对应文件的完整正文并严格遵循其中指令。
 
 ## Code
 
@@ -76,6 +76,13 @@
 |---|---|---|
 | `Hunyuan/HunyuanVideo 1.5 Image to Video.md` | HunyuanVideo 1.5 Image to Video |  |
 | `Hunyuan/HunyuanVideo 1.5 Text to Video.md` | HunyuanVideo 1.5 Text to Video |  |
+
+## Ideogram 4.6
+
+| 文件 | 名称 | 说明 |
+|---|---|---|
+| `Ideogram 4.6/image_to_image_v1.txt` | image_to_image_v1 | 官方原文，未改动。Ideogram 4.6 magic-prompt（改图）system prompt，输出 instruction_caption JSON；加载器剥 [META] 头，建议「最大字符数」≥30000。 |
+| `Ideogram 4.6/text_to_image_v1.txt` | text_to_image_v1 | 官方原文，未改动。Ideogram 4.6 magic-prompt（生图）system prompt，输出 JSON caption；加载器剥 [META] 头，建议「最大字符数」≥30000。 |
 
 ## Kandinsky
 

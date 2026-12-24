@@ -11,6 +11,7 @@ import {
   unionOf,
 } from "./hxd_shared/snap_lines.mjs";
 import { boundsOf, nodeElements, outlineOf } from "./hxd_shared/outline.mjs";
+import { backdropBridge } from "./hxd_shared/backdrop_bridge.mjs";
 
 // Snap into line: a node or group being dragged lines up with the nodes and
 // groups around it, and a teal line shows what it lines up with. A corner
@@ -87,6 +88,10 @@ function takeBefore(canvas) {
   for (const node of nodes) keep(node, "node", outlineOf(node, canvas, { elements }));
   for (const group of groups) keep(group, "group", boundsOf(group));
   for (const reroute of reroutes) keep(reroute, "reroute", null);
+  for (const g of backdropBridge.all()) {
+    const rect = backdropBridge.rectOf(g);
+    if (rect) before.set(g, { kind: "hxdBackdrop", pos: [g.x, g.y], size: [g.w, g.h], rect });
+  }
   return before;
 }
 
@@ -113,7 +118,7 @@ function targetsFor(canvas, moving, { skipGrouped = false } = {}) {
   const nodeRects = [];
   for (const [item, { kind, rect }] of state.before) {
     if (!rect || moving.has(item)) continue;
-    if (kind === "group") groupRects.push(rect);
+    if (kind === "group" || kind === "hxdBackdrop") groupRects.push(rect);
     else if (kind === "node") nodeRects.push(rect);
   }
   const targets = groupRects.filter(seen);
@@ -138,24 +143,37 @@ function sameSize(a, b) {
 
 function startMove(canvas, event) {
   const { nodes, groups, reroutes } = itemsOf(canvas.graph);
+  const backdrops = backdropBridge.all();
+  const posOf = (item) => backdropBridge.isBackdrop(item) ? [item.x, item.y] : item?.pos;
+  const sizeOf = (item) => backdropBridge.isBackdrop(item) ? [item.w, item.h] : item?.size;
   const movers = [];
-  for (const item of [...nodes, ...groups, ...reroutes]) {
-    if (!item?.pos || item.pinned) continue;
+  for (const item of [...nodes, ...groups, ...reroutes, ...backdrops]) {
+    const pos = posOf(item);
+    if (!pos || item.pinned) continue;
     const was = state.before.get(item);
     if (!was) {
       if (item.selected) movers.push(item); // a copy made by Alt-drag
       continue;
     }
-    if (item.pos[0] !== was.pos[0] || item.pos[1] !== was.pos[1]) movers.push(item);
+    if (pos[0] !== was.pos[0] || pos[1] !== was.pos[1]) movers.push(item);
   }
   if (!movers.length) return null;
   for (const item of movers) {
     const was = state.before.get(item);
-    if (was && !sameSize(pair(item.size), was.size)) return { idle: true }; // a resize
+    if (was && !sameSize(pair(sizeOf(item)), was.size)) return { idle: true }; // a resize
   }
-  const outlines = [];
+  // 背板被拖动时，其成员节点与子背板由 backdropBridge.moveTo 统一携带：
+  // 若也留在 movers 里，member 会被吸附偏移平移两次，且隐藏成员会污染联合包围盒导致误吸附。
+  const carried = new Set();
   for (const item of movers) {
-    if (!item.size) continue; // reroutes ride along but are too small to line up
+    if (!backdropBridge.isBackdrop(item)) continue;
+    for (const n of backdropBridge.membersOf(item)) carried.add(n);
+    for (const g of backdropBridge.childrenOf(item)) carried.add(g);
+  }
+  const active = movers.filter((item) => !carried.has(item));
+  const outlines = [];
+  for (const item of active) {
+    if (!sizeOf(item)) continue; // reroutes ride along but are too small to line up
     const was = state.before.get(item);
     if (!was) {
       item.updateArea?.(canvas.ctx);
@@ -165,21 +183,26 @@ function startMove(canvas, event) {
     }
     const rect = was.rect;
     if (!rect) continue;
-    outlines.push({ ...rect, x: rect.x + item.pos[0] - was.pos[0], y: rect.y + item.pos[1] - was.pos[1] });
+    const pos = posOf(item);
+    outlines.push({ ...rect, x: rect.x + pos[0] - was.pos[0], y: rect.y + pos[1] - was.pos[1] });
   }
   const box = unionOf(outlines);
   if (!box) return { idle: true };
-  const moving = new Set(movers);
+  const moving = new Set(active);
   return {
     anchor: graphPoint(canvas, event),
     box,
-    items: movers.map((item) => ({ item, start: pair(item.pos) })),
+    items: active.map((item) => ({ item, start: pair(posOf(item)) })),
     moving,
-    skipGrouped: movers.some((item) => groups.includes(item)),
+    skipGrouped: active.some((item) => groups.includes(item) || backdropBridge.isBackdrop(item)),
   };
 }
 
 function place(item, x, y) {
+  if (backdropBridge.isBackdrop(item)) {
+    backdropBridge.moveTo(item, x, y);
+    return;
+  }
   if (item.pos[0] === x && item.pos[1] === y) return;
   item.pos = [x, y];
 }
@@ -230,12 +253,29 @@ function stepGroupResize(canvas, group, event) {
   setGuides(guidesFor(placed, targets, rectLines(placed, edges)));
 }
 
+function stepBackdropResize(canvas, event) {
+  if (event.shiftKey) return setGuides([]);
+  const active = backdropBridge.activeResize();
+  const g = active?.g;
+  const rect = g && backdropBridge.rectOf(g);
+  if (!rect || typeof active.corner !== "string") return setGuides([]);
+  const edges = {
+    left: active.corner.includes("l"), right: active.corner.includes("r"),
+    top: active.corner.includes("t"), bottom: active.corner.includes("b"),
+  };
+  const targets = targetsFor(canvas, new Set([g]), { skipGrouped: true });
+  const placed = snapEdges(rect, edges, targets, reachOf(canvas), backdropBridge.minSize(g));
+  backdropBridge.applyResize(g, placed);
+  setGuides(guidesFor(placed, targets, rectLines(placed, edges)));
+}
+
 function step(event) {
   const canvas = app.canvas;
   if (!state.before || !canvas?.graph || !canvas.canvas || !canvas.ds) return;
   if (canvas.resizing_node) return stepNodeResize(canvas, canvas.resizing_node, event);
   if (state.resizingNode) return stepNodeResize(canvas, state.resizingNode, event);
   if (canvas.resizingGroup) return stepGroupResize(canvas, canvas.resizingGroup, event);
+  if (backdropBridge.activeResize()) return stepBackdropResize(canvas, event);
   if (!state.drag) state.drag = startMove(canvas, event);
   if (state.drag && !state.drag.idle) stepMove(canvas, state.drag, event);
 }

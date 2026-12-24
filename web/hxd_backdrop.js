@@ -10,9 +10,9 @@
 // （物理死结）；原生 LGraphGroup 无法折叠/卸载成员、无圆角 UI、无自定义 header 按钮。
 // 自建 group 画在 bgcanvas + 折叠时隐藏成员与连线 → 全部可控。
 //
-// 【能力】四角 resize / 拖 header 带走成员 / 框选 Ctrl+G 自动包围+避让 / 折叠展开 /
+// 【能力】四角 resize / 拖 header 带走成员 / 框选 Ctrl+G 自动包围+避让 / 折叠展开（悬停展开按钮显示展开区域虚线预览） /
 // header 按钮(MD·Run·Mute·Bypass·Fold) + header 右端 Z Order 控件(数字框·上下箭头) /
-// 连线重路由到折叠栏 / 运行中绿条 /
+// 连线重路由到折叠栏 / 运行中绿条 / 折叠栏右下角共同计时 /
 // 轻量 Markdown(# 粗 斜 码 列表 引用 链接 分割线) / 字号·对齐·文字样式·徽章 /
 // 选中·复制粘贴·删除 / 右键菜单 / 序列化 / 子图隔离 / 多开隔离。
 //
@@ -21,6 +21,7 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { normalizeHex, openColorPicker } from "./hxd_shared/color_picker.mjs";
+import { backdropBridge } from "./hxd_shared/backdrop_bridge.mjs";
 
 const NODE_TYPE = "H_Backdrop";
 const NODE_NAMES = ["H_Backdrop", "HXDBackdrop"]; // 工厂 hook 兼容新旧名
@@ -176,7 +177,9 @@ function orderedGroups() {
   let sig = "";
   for (const g of gs) sig += g.id + ":" + g.x + "," + g.y + "," + g.w + "," + g.h + ":" + gZOrder(g) + ";";
   if (_ordArr === gs && sig === _ordSig && _ordOut) return _ordOut;
-  const rows = gs.map((g, i) => { let d = 0; for (const o of gs) if (o !== g && containsBox(o, g)) d++; return { g, i, d, z: gZOrder(g) }; });
+  // z 深度按展开尺寸判定，折叠成短条时层级不乱跳
+  const openBox = (g) => g.folded ? { x: g.x, y: g.y, w: g.wOpen || g.w, h: g.hOpen || g.h } : g;
+  const rows = gs.map((g, i) => { let d = 0; const gb = openBox(g); for (const o of gs) if (o !== g && containsBox(openBox(o), gb)) d++; return { g, i, d, z: gZOrder(g) }; });
   sortGroupRows(rows);
   _ordArr = gs; _ordSig = sig; _ordOut = rows.map((r) => r.g);
   return _ordOut;
@@ -195,7 +198,12 @@ function nodeVisualBounds(n) {
 }
 function containedNodes(g) {
   const out = [];
+  const { owner } = hiddenMaps();
+  const own = g && g.folded ? g : null;
   for (const n of (curGraph()?._nodes || [])) {
+    // 已被别的折叠背板收起的节点不再按几何计入当前背板，避免折叠条靠近时成员「串」板
+    const o = owner.get(String(n.id));
+    if (o && o !== own) continue;
     const b = nodeVisualBounds(n);
     const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
     if (cx >= g.x && cx <= g.x + g.w && cy >= g.y && cy <= g.y + g.h) out.push(n);
@@ -211,7 +219,22 @@ function groupMemberNodes(g) {
 }
 function containedGroups(g) {
   const out = [];
-  for (const o of ensureGroups()) if (o !== g && containsBox(g, o)) out.push(o);
+  // 折叠态背板缩成短条，几何包含已失效，必须以折叠时显式捕获的 foldGroups 为准
+  if (g.folded && Array.isArray(g.foldGroups)) {
+    const byId = new Map(ensureGroups().map((o) => [String(o.id), o]));
+    for (const id of g.foldGroups) {
+      const o = byId.get(String(id));
+      if (o && o !== g && !out.includes(o)) out.push(o);
+    }
+    return out;
+  }
+  const hiddenGroups = hiddenMaps().hiddenGroups;
+  for (const o of ensureGroups()) {
+    if (o === g) continue;
+    // 归属其他折叠背板的子背板已被隐藏，不能被相邻背板按几何认领
+    if (hiddenGroups.has(String(o.id))) continue;
+    if (containsBox(g, o)) out.push(o);
+  }
   return out;
 }
 const _countCache = new WeakMap();
@@ -633,6 +656,104 @@ function btnScale(g) {
   const s = gFontSize(g) / DEF_FONT;
   return Math.max(0.9, Math.min(2.2, s));
 }
+
+/* ----- 折叠栏共同计时：背板内所有节点共用一只表，挂在折叠条右下角 -----
+ * 与 hxd_profiler_badge.js 节点右下角耗时徽章同款（主题蓝底白字，x.xxs / xxxms）。
+ * 执行事件驱动：板内首节点开始 → 起表；板内其余节点沿用同一只表；执行离开该背板 /
+ * 整图结束 → 停表并冻结本次共同耗时。刷新由 100ms 心跳驱动，仅在跑表时重绘。
+ */
+const FOLD_CLOCK_W = 52;                 // 蓝底白字耗时徽章（"6.20s" / "999ms"）
+const FOLD_CLOCK_TICK_MS = 100;
+const _foldTimers = new Map();           // String(g.id) -> { start, end, running, lastMs, hit }
+let _execNodeId = null, _execStart = null;
+
+function foldClockWidth(g) { return Math.round(FOLD_CLOCK_W * btnScale(g)); }
+function foldTimerOf(g) {
+  const k = String(g.id);
+  let t = _foldTimers.get(k);
+  if (!t) { t = { start: 0, end: 0, running: false, lastMs: 0, hit: false }; _foldTimers.set(k, t); }
+  return t;
+}
+function foldClockMs(g, now) {
+  const t = foldTimerOf(g);
+  return t.running ? Math.max(0, now - t.start) : Math.max(0, t.lastMs || 0);
+}
+// 与 hxd_profiler_badge.js 的 formatTime 完全同口径：>=1000ms 为 "x.xxs"，否则整数 "xxxms"
+function fmtFoldClock(ms) {
+  const n = Math.max(0, Number(ms) || 0);
+  return n >= 1000 ? (n / 1000).toFixed(2) + "s" : Math.round(n) + "ms";
+}
+function isFoldMember(g, id) {
+  if (id == null) return false;
+  const sid = String(id);
+  const ids = Array.isArray(g.foldNodes) ? g.foldNodes : containedNodes(g).map((n) => String(n.id));
+  for (const raw of ids) {
+    const s = String(raw);
+    if (sid === s || sid.startsWith(s + ":")) return true;
+  }
+  return false;
+}
+function foldTimerStop(g, now) {
+  const t = foldTimerOf(g);
+  if (t.running) {
+    t.running = false;
+    t.end = now;
+    t.lastMs = Math.max(0, now - t.start);
+  }
+  t.hit = false;
+}
+function foldTimerStopAll(now) {
+  for (const g of ensureGroups()) foldTimerStop(g, now);
+  _execNodeId = null; _execStart = null;
+}
+function foldTimerOnExecuting(nodeId, now) {
+  _execNodeId = nodeId;
+  if (nodeId == null) { foldTimerStopAll(now); return; }
+  if (_execStart == null) _execStart = now;
+  for (const g of ensureGroups()) {
+    if (!g.folded) continue;
+    const t = foldTimerOf(g);
+    if (isFoldMember(g, nodeId)) {
+      if (!t.running) { t.start = now; t.running = true; }
+      t.hit = true;
+    } else if (t.running) {
+      // 执行已离开该背板：板内节点已全部跑完，停表冻结共同耗时
+      foldTimerStop(g, now);
+    }
+  }
+}
+function foldTimerOnFold(g, now) {
+  // 折叠瞬间若正在执行且板内节点已命中本轮，接续全局起表时刻
+  const t = foldTimerOf(g);
+  t.hit = false; t.running = false;
+  if (_execStart != null && _execNodeId != null && isFoldMember(g, _execNodeId)) {
+    t.start = _execStart; t.running = true; t.hit = true;
+  }
+}
+function foldTimerTick() {
+  let any = false;
+  for (const t of _foldTimers.values()) if (t.running) { any = true; break; }
+  if (any) repaint();
+  return any;
+}
+// 与 hxd_profiler_badge.js 节点右下角徽章同款：系统蓝底 + 白字 + 4px 圆角，不另加状态点/绿边
+function drawFoldClock(ctx, g, c, now) {
+  const ms = foldClockMs(g, now);
+  const s = c.s || 1;
+  const blue = systemAccent();
+  ctx.save();
+  ctx.fillStyle = blue;
+  roundRect(ctx, c.x, c.y, c.w, c.h, Math.round(4 * s)); ctx.fill();
+  ctx.strokeStyle = blue;
+  ctx.lineWidth = Math.max(1, Math.round(2 * s));
+  roundRect(ctx, c.x, c.y, c.w, c.h, Math.round(4 * s)); ctx.stroke();
+  ctx.fillStyle = "#FFFFFF";
+  ctx.font = `600 ${Math.max(9, Math.round(11 * s))}px 'Segoe UI', system-ui, sans-serif`;
+  ctx.textAlign = "center";
+  fillTextVCenter(ctx, fmtFoldClock(ms), c.x + c.w / 2, c.y + c.h / 2);
+  ctx.restore();
+}
+
 let _hdrMeasCtx = null;
 function headerButtons(g, revealed) {
   const s = btnScale(g);
@@ -643,9 +764,17 @@ function headerButtons(g, revealed) {
   const zh = Math.round(20 * s);                     // Z 控件高度（略高于图标按钮，方便点箭头）
   const hH = headerH(g);
   const showBadge = revealed || true; // 计数徽章常显
+  // 折叠态：共同计时器像节点右下角 profiler 徽章一样挂在折叠条右下角（条底外侧），不占 header 排布
+  const cw = g.folded ? foldClockWidth(g) : 0;
+  const clock = g.folded ? {
+    x: g.x + g.w - Math.max(6, Math.round(8 * s)) - cw,
+    y: g.y + g.h - Math.max(1, Math.round(1 * s)),
+    w: cw, h: Math.round(20 * s), s,
+  } : null;
   // Z Order 控件放在 header 最右端：数字输入口 + 上下箭头，不占公共右键菜单
   const zw = Math.round(42 * s), arrowW = Math.round(12 * s);
-  const zBox = { x: g.x + g.w - pad - zw, y: g.y + (hH - zh) / 2, w: zw, h: zh, s };
+  const zRight = g.x + g.w - pad;
+  const zBox = { x: zRight - zw, y: g.y + (hH - zh) / 2, w: zw, h: zh, s };
   const z = {
     box: zBox, s,
     input: { x: zBox.x, y: zBox.y, w: zw - arrowW, h: zh },
@@ -680,7 +809,7 @@ function headerButtons(g, revealed) {
 
   const titleLimit = mdBtn ? mdBtn.x : rightLeftmost;
   const titleClipW = Math.max(20, titleLimit - 6 - (g.x + 12));
-  return { btns, badge, z, titleClipW };
+  return { btns, badge, z, clock, titleClipW };
 }
 // Z Order 控件：数字输入口 + 上/下箭头，绘制与命中共用 headerButtons 返回值
 function drawZControl(ctx, z, g, tInk) {
@@ -885,6 +1014,21 @@ function drawOne(ctx, g) {
   }
 }
 
+// 悬停折叠栏的「展开」按钮时，用虚线框提示展开后背板将占的区域
+function drawUnfoldPreview(ctx, g) {
+  if (!g.folded || !_hotBtn || _hotBtn.gid !== g.id || _hotBtn.key !== "unfold") return;
+  const { w, h } = openedSize(g);
+  const scale = app.canvas?.ds?.scale || 1;
+  ctx.save();
+  ctx.fillStyle = "rgba(11,140,233,0.06)";
+  roundRect(ctx, g.x, g.y, w, h, 8); ctx.fill();
+  ctx.strokeStyle = SEL_COLOR;
+  ctx.lineWidth = 1.5 / scale;
+  ctx.setLineDash([8 / scale, 6 / scale]);
+  roundRect(ctx, g.x, g.y, w, h, 8); ctx.stroke();
+  ctx.restore();
+}
+
 /* ----- 绘制注册：画在 bgcanvas ----- */
 let _drawCtx = null; // 背板绘制用 ctx（onDrawBackground 注入），供 Markdown 链接命中复用
 function repaint() { try { app.canvas?.setDirty(true, true); } catch (_e) {} }
@@ -908,6 +1052,23 @@ function installDraw() {
           if (hiddenGroups.has(String(g.id))) continue;
           if (va && (g.x > va[0] + va[2] || g.x + g.w < va[0] || g.y > va[1] + va[3] || g.y + g.h < va[1])) continue;
           drawOne(ctx, g);
+        }
+        // 折叠条右下角计时徽章挂在条外，统一画在所有背板之后，避免被相邻背板盖住
+        for (const g of gs) {
+          if (!g.folded || hiddenGroups.has(String(g.id))) continue;
+          if (va && (g.x > va[0] + va[2] || g.x + g.w < va[0] || g.y > va[1] + va[3] || g.y + g.h + 30 < va[1])) continue;
+          const c = headerButtons(g, true).clock;
+          if (c) drawFoldClock(ctx, g, c, performance.now());
+        }
+        // 展开区域虚线预览画在所有背板之后，避免被其他背板遮住
+        if (_hotBtn && _hotBtn.key === "unfold") {
+          const target = gs.find((g) => g.id === _hotBtn.gid && g.folded && !hiddenGroups.has(String(g.id)));
+          if (target) {
+            const pv = openedSize(target);
+            if (!va || !(target.x > va[0] + va[2] || target.x + pv.w < va[0] || target.y > va[1] + va[3] || target.y + pv.h < va[1])) {
+              drawUnfoldPreview(ctx, target);
+            }
+          }
         }
         ctx.restore();
       }
@@ -998,7 +1159,7 @@ function computeBarWidth(g) {
   if (!_measCtx) _measCtx = document.createElement("canvas").getContext("2d");
   _measCtx.font = `600 ${gFontSize(g)}px 'Segoe UI', system-ui, sans-serif`;
   const tw = _measCtx.measureText(g.title || "H_Backdrop").width;
-  // 折叠短条也要容纳右端 Z Order 数字框 + 上下箭头（42 + 间距 4）
+  // 折叠短条容纳：Z Order 数字框/上下箭头 + 计数徽章 + 展开按钮（共同计时器挂在右下角条外，不占宽度）
   return Math.round(Math.max(180, 12 + tw + 16 + BSZ * 4 + 8 + 24 + BPAD + 10 + 42 + BGAP));
 }
 function foldGroup(g) {
@@ -1007,15 +1168,49 @@ function foldGroup(g) {
   const ids = new Set(containedNodes(g).map((n) => String(n.id)));
   for (const sg of subs) for (const n of groupMemberNodes(sg)) ids.add(String(n.id));
   g.foldNodes = [...ids]; g.foldGroups = subs.map((sg) => sg.id);
+  // 记录成员节点/子背板相对背板左上角的偏移：折叠期间无论怎么移动，展开都能保证归位
+  const offsets = {};
+  for (const sg of subs) offsets["g:" + sg.id] = [sg.x - g.x, sg.y - g.y];
+  const byId = new Map((curGraph()?._nodes || []).map((n) => [String(n.id), n]));
+  for (const id of ids) {
+    const n = byId.get(String(id));
+    if (n?.pos) offsets[String(id)] = [n.pos[0] - g.x, n.pos[1] - g.y];
+  }
+  g.foldOffsets = offsets;
   g.hOpen = g.h; g.wOpen = g.w;
   g.folded = true; g.h = headerH(g); g.w = computeBarWidth(g);
+  foldTimerOnFold(g, performance.now());
   if (g.showLinks == null) g.showLinks = true;
   invalidateHidden(); updateFoldNodeHideCSS(); markChanged();
 }
+// 展开后的目标尺寸：折叠态悬停预览与 unfoldGroup 共用，保证虚线框与实际展开 100% 一致
+function openedSize(g) {
+  return { w: Math.max(MIN_W, g.wOpen || g.w), h: Math.max(MIN_H, g.hOpen || MIN_H) };
+}
 function unfoldGroup(g) {
   if (!g.folded) return;
-  g.folded = false; g.h = Math.max(MIN_H, g.hOpen || MIN_H); g.w = Math.max(MIN_W, g.wOpen || g.w);
-  delete g.foldNodes; delete g.foldGroups;
+  const { w, h } = openedSize(g);
+  g.folded = false; g.h = h; g.w = w;
+  // 按折叠时记录的相对偏移强制归位，兜底任何漏移/重复吸附造成的错位
+  const offsets = g.foldOffsets;
+  if (offsets) {
+    const byId = new Map((curGraph()?._nodes || []).map((n) => [String(n.id), n]));
+    for (const [key, off] of Object.entries(offsets)) {
+      if (!Array.isArray(off) || off.length !== 2) continue;
+      if (key.startsWith("g:")) {
+        const sg = ensureGroups().find((o) => String(o.id) === key.slice(2));
+        if (sg) { sg.x = g.x + off[0]; sg.y = g.y + off[1]; }
+      } else {
+        const n = byId.get(key);
+        if (n?.pos) {
+          const nx = g.x + off[0], ny = g.y + off[1];
+          n.pos[0] = nx; n.pos[1] = ny;
+          if ("x" in n.pos) { n.pos.x = nx; n.pos.y = ny; }
+        }
+      }
+    }
+  }
+  delete g.foldNodes; delete g.foldGroups; delete g.foldOffsets;
   invalidateHidden(); updateFoldNodeHideCSS(); markChanged();
 }
 function toggleFold(g) { g.folded ? unfoldGroup(g) : foldGroup(g); }
@@ -1039,6 +1234,30 @@ function installFoldHooks() {
         }
       } catch (_e) {}
       return res;
+    };
+  }
+  // 官方 _renderAllLinkSegments 在调用 renderLink 之前就用 startPos/endPos 计算 link_bounding
+  // 并与 margin_area 做视口裁剪；放大视窗后，被隐藏成员节点的原始端点会落到可视区外，
+  // 连线在到达 renderLink 前就被整条跳过。必须在裁剪前先把端点重路由到折叠栏。
+  if (typeof proto._renderAllLinkSegments === "function") {
+    const origSegments = proto._renderAllLinkSegments;
+    proto._renderAllLinkSegments = function (ctx, link, startPos, endPos, ...rest) {
+      try {
+        if (link && link.origin_id != null) {
+          const { owner } = hiddenMaps();
+          if (owner.size) {
+            const oG = owner.get(String(link.origin_id)), tG = owner.get(String(link.target_id));
+            if (oG || tG) {
+              const internal = !!(oG && tG && oG === tG);
+              const show = !internal && (oG ? oG.showLinks !== false : true) && (tG ? tG.showLinks !== false : true);
+              if (!show) return;
+              if (oG) startPos = barOut(oG);
+              if (tG) endPos = barIn(tG);
+            }
+          }
+        }
+      } catch (_e) {}
+      return origSegments.call(this, ctx, link, startPos, endPos, ...rest);
     };
   }
   if (typeof proto.renderLink === "function") {
@@ -1071,16 +1290,39 @@ function installFoldHooks() {
   }
   _foldHooksInstalled = true;
 }
-// Nodes 2.0：成员是 Vue DOM，canvas 隐藏无效 → 用 CSS 规则（!important 抗 Vue 重绘）
+// Nodes 2.0：成员是 Vue DOM，canvas 隐藏无效 → 用 CSS 规则（!important 抗 Vue 重绘）。
+// Vue 的 data-node-id 是 locatorId（如 root:1270），不是裸 node.id；按真实 DOM 值精确隐藏，
+// 避免全局尾号选择器误伤其他画布里的同号节点。
 let _foldCSSEl = null, _foldCSSKey = "";
+function foldHideCssRules(hidden) {
+  const esc = (s) => String(s).replace(/["\\]/g, "\\$&");
+  const exact = new Set(), matchedTails = new Set(), parts = [];
+  try {
+    for (const el of document.querySelectorAll("[data-node-id]")) {
+      const raw = String(el.getAttribute("data-node-id") || "");
+      const tail = raw.split(":").pop();
+      if (hidden.has(tail)) { exact.add(raw); matchedTails.add(tail); }
+    }
+  } catch (_e) {}
+  for (const raw of exact) parts.push(`[data-node-id="${esc(raw)}"]`);
+  for (const id of hidden) {
+    if (matchedTails.has(id)) continue;
+    parts.push(`[data-node-id="${esc(id)}"],[data-node-id$=":${esc(id)}"]`);
+  }
+  return parts.length ? parts.join(",") + "{display:none !important;}" : "";
+}
 function updateFoldNodeHideCSS() {
   let ids = [];
   try { ids = (window.__hxdIsVue?.() || document.querySelector("[data-node-id]")) ? [...hiddenMaps().hidden] : []; } catch (_e) {}
-  const key = ids.slice().sort().join(",");
-  if (key === _foldCSSKey) return;
-  _foldCSSKey = key;
-  if (!_foldCSSEl) { _foldCSSEl = document.createElement("style"); _foldCSSEl.id = "hxd-backdrop-fold-hide"; (document.head || document.documentElement).appendChild(_foldCSSEl); }
-  _foldCSSEl.textContent = ids.map((id) => `[data-node-id="${id}"]{display:none !important;}`).join("\n");
+  const css = foldHideCssRules(new Set(ids));
+  if (css === _foldCSSKey && _foldCSSEl?.isConnected) return;
+  _foldCSSKey = css;
+  if (!_foldCSSEl || !_foldCSSEl.isConnected) {
+    _foldCSSEl = document.createElement("style");
+    _foldCSSEl.id = "hxd-backdrop-fold-hide";
+    (document.head || document.documentElement).appendChild(_foldCSSEl);
+  }
+  _foldCSSEl.textContent = css;
 }
 
 /* ----- 序列化：group 数据随工作流保存/加载（每图独立）----- */
@@ -1462,7 +1704,77 @@ function openMdEditor(g) {
   input.focus();
   try { input.setSelectionRange(input.value.length, input.value.length); } catch (_e) {}
 }
-function editTitle(g) { const v = window.prompt?.("背板标题", g.title || ""); if (v != null) { g.title = String(v); markChanged(); } }
+/* ----- 就地标题编辑：双击 header 标题 / 右键「编辑背板标题」 ----- */
+const TITLE_EDITOR_ID = "hxd-backdrop-title-editor";
+function titleRectOf(g) {
+  const layout = headerButtons(g, true);
+  const hH = headerH(g);
+  return { x: g.x + 12, y: g.y + 4, w: Math.max(80, layout.titleClipW), h: Math.max(20, hH - 8) };
+}
+function openTitleEditor(g) {
+  const prev = document.getElementById(TITLE_EDITOR_ID);
+  if (prev) prev.remove();
+  const tr = titleRectOf(g);
+  const box = rectToPage(tr.x, tr.y, tr.w, tr.h);
+  const fontPx = () => Math.max(10, Math.round(gFontSize(g) * (box.scale || 1)));
+  const input = document.createElement("input");
+  input.id = TITLE_EDITOR_ID;
+  input.type = "text";
+  input.value = g.title || "";
+  input.placeholder = "H_Backdrop";
+  input.title = "背板标题：Enter / Ctrl+S 完成 · Esc 取消";
+  input.style.cssText = `position:fixed;left:${Math.round(box.left)}px;top:${Math.round(box.top)}px;width:${Math.round(box.width)}px;height:${Math.round(box.height)}px;z-index:2147483001;background:rgba(18,20,26,.96);color:#f2f4f8;border:1px solid ${SEL_COLOR};border-radius:4px;padding:0 6px;font:600 ${fontPx()}px 'Segoe UI', system-ui, sans-serif;outline:none;box-sizing:border-box`;
+  document.body.appendChild(input);
+  let closed = false, rafId = 0, lastSig = "", outsideTimer = 0;
+  // 与 Markdown 编辑框同一范式：画布平移/缩放时输入框始终贴合 header 标题位置
+  const syncPos = () => {
+    if (closed) return;
+    try {
+      const b = rectToPage(tr.x, tr.y, tr.w, tr.h);
+      const sig = `${Math.round(b.left)},${Math.round(b.top)},${Math.round(b.width)},${Math.round(b.height)},${b.scale || 1},${g.font}`;
+      if (sig !== lastSig) {
+        lastSig = sig;
+        box.scale = b.scale || 1;
+        input.style.left = `${Math.round(b.left)}px`;
+        input.style.top = `${Math.round(b.top)}px`;
+        input.style.width = `${Math.round(b.width)}px`;
+        input.style.height = `${Math.round(b.height)}px`;
+        input.style.font = `600 ${fontPx()}px 'Segoe UI', system-ui, sans-serif`;
+      }
+    } catch (_e) {}
+    rafId = requestAnimationFrame(syncPos);
+  };
+  rafId = requestAnimationFrame(syncPos);
+  const finish = (commit) => {
+    if (closed) return;
+    closed = true;
+    if (commit) {
+      const next = String(input.value || "").replace(/[\r\n]+/g, " ").trim();
+      if (next !== (g.title || "")) { g.title = next; markChanged(); }
+    }
+    input.remove();
+    cancelAnimationFrame(rafId);
+    clearTimeout(outsideTimer);
+    document.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("pointerdown", onOutside, true);
+    repaint();
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); finish(false); return; }
+    if (e.key === "Enter" || ((e.ctrlKey || e.metaKey) && (e.key || "").toLowerCase() === "s")) {
+      e.preventDefault(); e.stopImmediatePropagation(); finish(true); return;
+    }
+    e.stopPropagation();
+  };
+  const onOutside = (e) => { if (e.target !== input) finish(true); };
+  // 本次 pointerdown 尚在 window capture 分发中，延后一拍挂外部点击监听
+  outsideTimer = setTimeout(() => {
+    if (!closed) window.addEventListener("pointerdown", onOutside, true);
+  }, 0);
+  document.addEventListener("keydown", onKey, true);
+  input.focus(); input.select();
+}
+function editTitle(g) { openTitleEditor(g); }
 
 /* ----- 颜色设置：header 色块按钮 → 原生色轮（复用 hxd_shared/color_picker.mjs）-----
  * 与 V2 background_color 色块同一机制，工具函数抽在 hxd_shared，不再各写一套。
@@ -1543,18 +1855,51 @@ function toast(summary, detail) {
 let _drag = null;
 function startWin() { window.addEventListener("pointermove", onMove, true); window.addEventListener("pointerup", onUp, true); }
 function stopWin() { window.removeEventListener("pointermove", onMove, true); window.removeEventListener("pointerup", onUp, true); }
-function nodeAtPoint(p) {
+// 画布表面判定：主 canvas 与其上方的透明覆盖层（transform-pane / LinkOverlayCanvas）都算画布，
+// 避免某些 Vue 重渲染状态下 e.target 落到透明层导致背板整块选不中。
+function isCanvasSurfaceTarget(e) {
+  const el = app.canvas?.canvas;
+  const t = e?.target;
+  if (!el || !t) return false;
+  if (t === el) return true;
+  // 主画布上方的透明连线层：须与主画布完全重合，避免误放行子图浮窗等独立 canvas
+  if (t.tagName === "CANVAS" && typeof t.getBoundingClientRect === "function") {
+    const a = el.getBoundingClientRect(), b = t.getBoundingClientRect();
+    if (a && b && a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height) return true;
+  }
+  if (t.closest?.("[data-node-id]")) return false;
+  return !!t.closest?.('[data-testid="transform-pane"]');
+}
+// 命中节点时跳过被折叠隐藏的节点：它们只是视觉藏起来，坐标仍留在 graph._nodes，
+// 若参与「非成员节点占位」判定，会让压在隐藏节点上的折叠条/背板 header 莫名选不中。
+function nodeAtPoint(p, includeHidden = false) {
   const ns = curGraph()?._nodes || [];
-  for (let i = ns.length - 1; i >= 0; i--) { const n = ns[i]; if (!n?.pos) continue; const b = nodeVisualBounds(n); if (p[0] >= b.x && p[0] <= b.x + b.w && p[1] >= b.y && p[1] <= b.y + b.h) return n; }
+  const hidden = includeHidden ? null : hiddenMaps().hidden;
+  for (let i = ns.length - 1; i >= 0; i--) {
+    const n = ns[i];
+    if (!n?.pos) continue;
+    if (hidden && hidden.has(String(n.id))) continue;
+    const b = nodeVisualBounds(n);
+    if (p[0] >= b.x && p[0] <= b.x + b.w && p[1] >= b.y && p[1] <= b.y + b.h) return n;
+  }
   return null;
 }
-function nodeIsMemberOf(g, n) { const b = nodeVisualBounds(n); const cx = b.x + b.w / 2, cy = b.y + b.h / 2; return cx >= g.x && cx <= g.x + g.w && cy >= g.y && cy <= g.y + g.h; }
+function nodeIsMemberOf(g, n) {
+  if (!n) return false;
+  // 折叠态以 foldNodes 为准：短条比节点矮，中心几何判定会把自己的成员误判成非成员
+  if (g.folded && Array.isArray(g.foldNodes) && g.foldNodes.some((id) => String(id) === String(n.id))) return true;
+  const b = nodeVisualBounds(n);
+  const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+  return cx >= g.x && cx <= g.x + g.w && cy >= g.y && cy <= g.y + g.h;
+}
 function nonMemberNodeAtHeader(g, p) { const n = nodeAtPoint(p); return !!(n && !nodeIsMemberOf(g, n)); }
 
 function onDown(e) {
   if (e.button !== 0) return;
+  if (document.getElementById(TITLE_EDITOR_ID)) return; // 标题编辑中：外部点击由编辑器提交，不触发背板拖拽
   const c = app.canvas; if (!c) return;
-  if (e.target !== c.canvas && !e.target?.closest?.("[data-node-id]")) return;
+  invalidateHidden(); // 每次点击前刷新折叠隐藏映射，避免缓存滞后导致命中/绘制不一致
+  if (e.target !== c.canvas && !e.target?.closest?.("[data-node-id]") && !isCanvasSurfaceTarget(e)) return;
   const p = screenToGraph(e.clientX, e.clientY); if (!p) return;
   const gs = orderedGroups();
   for (let i = gs.length - 1; i >= 0; i--) {
@@ -1587,13 +1932,15 @@ function onDown(e) {
       if (e.shiftKey || e.ctrlKey || e.metaKey) { toggleSelectGroup(g); repaint(); return; }
       if (!_selectedIds.has(g.id)) selectGroup(g);
       if (g.pinned) { repaint(); return; }
-      // 拖所有选中 group + 成员节点 + 嵌套 group
+      // 拖所有选中 group + 成员节点 + 嵌套 group（含嵌套 group 的成员，按 id 去重）
       const movedGroups = new Set(), movedNodes = new Map();
-      for (const sg of getSelectedGroups()) {
+      const collectGroup = (sg) => {
+        if (movedGroups.has(sg)) return;
         movedGroups.add(sg);
         for (const n of groupMemberNodes(sg)) movedNodes.set(String(n.id), n);
-        for (const ng of containedGroups(sg)) movedGroups.add(ng);
-      }
+        for (const ng of containedGroups(sg)) collectGroup(ng);
+      };
+      for (const sg of getSelectedGroups()) collectGroup(sg);
       const groupStarts = [...movedGroups].map((gr) => ({ gr, x: gr.x, y: gr.y }));
       const nodeStarts = [...movedNodes.values()].map((n) => ({ n, x: n.pos[0], y: n.pos[1] }));
       _drag = { mode: "move", ox: p[0], oy: p[1], groupStarts, nodeStarts };
@@ -1613,8 +1960,9 @@ function onDown(e) {
       openMdEditor(g); repaint(); return;
     }
   }
-  // 点空白 / 非成员节点 → 取消我们的选中（不影响 ComfyUI 节点交互）
-  if (_selectedIds.size && !nodeAtPoint(p)) { _selectedIds.clear(); _selectedId = null; repaint(); }
+  // 点空白 / 节点 → 取消我们的背板选中（不影响 ComfyUI 节点交互）。
+  // 若点节点时残留背板选中，按 Delete 会先触发我们的删除并截断官方删除，表现为「删节点先删背板」。
+  if (_selectedIds.size) { _selectedIds.clear(); _selectedId = null; repaint(); }
 }
 function onMove(e) {
   if (!_drag) return;
@@ -1645,7 +1993,7 @@ function onHover(e) {
     if (_hoverId !== null || _hotBtn !== null) { _hoverId = null; _hotBtn = null; repaint(); }
     return;
   }
-  if (e.target !== el) {
+  if (!isCanvasSurfaceTarget(e)) {
     if (_cursorOverride) { el.style.cursor = ""; _cursorOverride = false; }
     if (_hoverId !== null || _hotBtn !== null) { _hoverId = null; _hotBtn = null; repaint(); }
     return;
@@ -1682,18 +2030,21 @@ function onHover(e) {
 }
 let _cursorOverride = false;
 function onDblClick(e) {
-  const c = app.canvas; if (!c || e.target !== c.canvas) return;
+  const c = app.canvas; if (!c || !isCanvasSurfaceTarget(e)) return;
   const p = screenToGraph(e.clientX, e.clientY); if (!p) return;
   const gs = orderedGroups();
   for (let i = gs.length - 1; i >= 0; i--) {
     const g = gs[i];
     if (isHiddenGroup(g)) continue;
-    // 双击 header 标题 → MD 编辑（按钮位置上是按钮点击，不打开）
+    // 双击 header 标题文字 → 就地改标题；双击 header 其余空白 → MD 编辑（按钮上不打开）
     if (inHeader(g, p) && !g.folded) {
       if (zHit(g, p, true)) return;
-      const { btns } = headerButtons(g, true);
-      for (const b of btns) if (p[0] >= b.x && p[0] <= b.x + b.w && p[1] >= b.y && p[1] <= b.y + b.h) return;
-      e.preventDefault(); e.stopImmediatePropagation(); openMdEditor(g); return;
+      const layout = headerButtons(g, true);
+      for (const b of layout.btns) if (p[0] >= b.x && p[0] <= b.x + b.w && p[1] >= b.y && p[1] <= b.y + b.h) return;
+      const inTitle = p[0] >= g.x + 12 && p[0] <= g.x + 12 + layout.titleClipW;
+      e.preventDefault(); e.stopImmediatePropagation();
+      if (inTitle) openTitleEditor(g); else openMdEditor(g);
+      return;
     }
     if (inNoteArea(g, p) || (g.folded && inRect(g, p))) {
       if (g.folded && zHit(g, p, true)) return;
@@ -1732,6 +2083,11 @@ function onKeyDown(e) {
   if (e.key === "Delete" || e.key === "Backspace") {
     if (document.getElementById("hxd-backdrop-md-editor")) return;
     const sel = getSelectedGroups(); if (!sel.length) return;
+    // 官方选中了真实节点时，背板一并删除但不截断 Delete，让节点照常被删
+    if (getSelectedNodes().length) {
+      for (const g of sel) deleteGroup(g);
+      return;
+    }
     e.preventDefault(); e.stopImmediatePropagation(); for (const g of sel) deleteGroup(g);
   }
 }
@@ -1773,9 +2129,20 @@ let _execInstalled = false;
 function installExecListeners() {
   if (_execInstalled || !api?.addEventListener) return;
   const clear = () => { _runningNodeId = null; _progress = null; repaint(); };
-  api.addEventListener("executing", (e) => { const d = e?.detail; _runningNodeId = d && typeof d === "object" ? d.node : d; if (_runningNodeId == null) _progress = null; repaint(); });
+  api.addEventListener("executing", (e) => {
+    const d = e?.detail;
+    _runningNodeId = d && typeof d === "object" ? d.node : d;
+    if (_runningNodeId == null) _progress = null;
+    foldTimerOnExecuting(_runningNodeId, performance.now());
+    repaint();
+  });
   api.addEventListener("progress", (e) => { const d = (e?.detail) || {}; _progress = { value: Number(d.value) || 0, max: Number(d.max) || 0 }; repaint(); });
-  ["execution_start", "execution_success", "execution_error", "execution_interrupted"].forEach((ev) => api.addEventListener(ev, clear));
+  api.addEventListener("execution_start", () => { clear(); foldTimerStopAll(performance.now()); });
+  ["execution_success", "execution_error", "execution_interrupted"].forEach((ev) => api.addEventListener(ev, () => {
+    clear(); foldTimerStopAll(performance.now());
+  }));
+  // 100ms 心跳刷新折叠栏时钟，仅跑表时标脏重绘，空闲零开销
+  setInterval(foldTimerTick, FOLD_CLOCK_TICK_MS);
   _execInstalled = true;
 }
 function isVueNodes() { try { return !!document.querySelector("[data-node-id]"); } catch (_e) { return false; } }
@@ -1865,11 +2232,73 @@ function installKeyHook() {
 }
 installKeyHook();
 
+/* ----- 与 Line up / Snap into line 对齐工具的桥接 ----- */
+function moveGroupTo(g, x, y) {
+  if (!g || g.pinned) return false;
+  const dx = x - g.x, dy = y - g.y;
+  if (!dx && !dy) return false;
+  // 先按旧位置快照成员与子背板，再平移；否则先改 g.x/g.y 会让左/上边缘的成员漏判
+  const members = new Map(), subs = new Set();
+  const selected = backdropBridge.selected();
+  const collect = (g0) => {
+    for (const n of groupMemberNodes(g0)) members.set(String(n.id), n);
+    for (const ng of containedGroups(g0)) {
+      if (subs.has(ng)) continue;
+      subs.add(ng);
+      if (!selected.includes(ng)) collect(ng);
+    }
+  };
+  collect(g);
+  g.x = x; g.y = y;
+  for (const n of members.values()) {
+    n.pos[0] += dx; n.pos[1] += dy;
+    if ("x" in n.pos) { n.pos.x += dx; n.pos.y += dy; }
+  }
+  // 同时被显式选中的嵌套背板自己也是对齐单元，不再带动以免重复平移
+  for (const ng of subs) if (!selected.includes(ng)) { ng.x += dx; ng.y += dy; }
+  repaint();
+  return true;
+}
+function resizeGroupTo(g, w, h) {
+  if (!g || g.pinned) return false;
+  const nw = Math.max(MIN_W, w), nh = Math.max(g.folded ? headerH(g) : MIN_H, h);
+  if (nw === g.w && nh === g.h) return false;
+  g.w = nw; g.h = nh;
+  repaint();
+  return true;
+}
+function applyGroupResize(g, rect) {
+  if (!g || g.pinned || !rect) return false;
+  const x = rect.x, y = rect.y;
+  const w = Math.max(MIN_W, rect.w), h = Math.max(g.folded ? headerH(g) : MIN_H, rect.h);
+  if (x === g.x && y === g.y && w === g.w && h === g.h) return false;
+  g.x = x; g.y = y; g.w = w; g.h = h;
+  repaint();
+  return true;
+}
+function installAlignBridge() {
+  backdropBridge.install({
+    isBackdrop: (item) => ensureGroups().includes(item),
+    all: () => orderedGroups(),
+    selected: () => getSelectedGroups(),
+    rectOf: (g) => (g ? { x: g.x, y: g.y, w: g.w, h: g.h } : null),
+    membersOf: (g) => groupMemberNodes(g),
+    childrenOf: (g) => containedGroups(g),
+    isPinned: (g) => !!g?.pinned,
+    minSize: (g) => ({ w: MIN_W, h: g?.folded ? headerH(g) : MIN_H }),
+    moveTo: moveGroupTo,
+    resizeTo: resizeGroupTo,
+    applyResize: applyGroupResize,
+    activeResize: () => (_drag && _drag.mode === "resize" ? { g: _drag.g, corner: _drag.corner } : null),
+    markChanged,
+  });
+}
+
 /* ----- boot：模块加载即执行（不依赖 setup）----- */
 function bootBackdrop() {
   // 稳定的加载自检标记：只描述当前具备的能力，不再随每次小改递增版本号。
   console.log("[HXD Backdrop] READY（折叠 / Markdown / 背板复制粘贴：嵌套子背板 + 跨页面 localStorage）；看到此行即最新代码");
-  installDraw(); installPersistence(); installCopyPaste(); installFoldHooks(); installExecListeners();
+  installDraw(); installPersistence(); installCopyPaste(); installFoldHooks(); installExecListeners(); installAlignBridge();
   window.addEventListener("pointerdown", onDown, true);
   window.addEventListener("pointermove", onHover, false);
   window.addEventListener("pointerup", onUp, true);

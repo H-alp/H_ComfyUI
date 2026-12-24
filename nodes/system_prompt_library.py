@@ -6,7 +6,8 @@
 
 使用说明：
 - 通用加载器：一个节点列出全部提示词，不按模型分节点、不绑定具体下游。
-- 只剥离文件头的 YAML front matter；**正文原样保留**，包括正文里要求输出
+- 只剥离文件头的元数据（YAML front matter，或 Ideogram 4.6 官方的
+  ``[META]...[SYSTEM]`` 段）；**正文原样保留**，包括正文里要求输出
   JSON 的指令——那是要喂给生图模型的内容格式，不是元数据，绝不能剥。
 - 选中 ``SKILL.md`` 时把同级 ``references/`` 文本拼进正文，因为 QwenPromptOptimizer
   没有 documents 输入口；参考文档带文件名标题，便于模型区分主指令与资料。
@@ -24,6 +25,10 @@ _EXTENSIONS = (".md", ".txt")
 # 提升可读性的索引/许可文件不是提示词，不进下拉。
 _EXCLUDED = frozenset({"index.md", "notice.md", "来源与许可.md"})
 _FM_RE = re.compile(r"\A\ufeff?---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
+# Ideogram 4.6 官方 magic-prompt 文件以 [META] 头 + [SYSTEM] 正文分段；
+# 只剥 [META] 元数据，[SYSTEM] 之后的正文原样保留。
+_META_BLOCK_RE = re.compile(
+    r"\A\[META\][ \t]*\r?\n.*?\r?\n\[SYSTEM\][ \t]*(?:\r?\n|\Z)", re.S)
 _NAME_RE = re.compile(r"^[ \t]*name[ \t]*:[ \t]*(.+?)[ \t]*$")
 _CATEGORY = "⚙️ HXD/📝 Prompt"
 _TRUNC_NOTE = "\n\n[已按长度上限截断：原长 {total} 字符，仅保留前 {kept} 字符。请调大「最大字符数」或换更短的提示词。]"
@@ -59,11 +64,14 @@ def _resolve(key: str) -> Path:
 
 
 def _split_front_matter(text: str) -> tuple[dict[str, str], str]:
-    """剥开头 ``---`` 块，返回（元数据, 正文）。
+    """剥开头的 ``[META]...[SYSTEM]`` 头与 ``---`` 块，返回（元数据, 正文）。
 
     手写简易解析，只用 ``name`` 字段，不引入 yaml 依赖，符合本插件零第三方依赖约定。
-    没有 front matter 或块没闭合时按整篇正文处理，不误伤内容。
+    没有元数据块或块没闭合时按整篇正文处理，不误伤内容。
     """
+    meta_match = _META_BLOCK_RE.match(text)
+    if meta_match:
+        text = text[meta_match.end():]
     match = _FM_RE.match(text)
     if not match:
         return {}, text
@@ -113,7 +121,7 @@ class SystemPromptLibraryNode:
 
     DESCRIPTION = (
         "通用系统提示词库：下拉选择插件内置的一条提示词，输出可直接接 LLM 的系统提示词。\n\n"
-        "只剥文件头的 front matter 元数据，正文（包括要求输出 JSON 的指令）原样保留。\n"
+        "只剥文件头的元数据（YAML front matter 或 [META]...[SYSTEM] 头），正文（包括要求输出 JSON 的指令）原样保留。\n"
         "选中 SKILL.md 会自动拼入同级 references/ 参考文档，供没有 documents 口的节点使用。\n"
         "全部数据在本插件目录内，不依赖外部文件夹。"
     )

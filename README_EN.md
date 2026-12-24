@@ -5,6 +5,11 @@ A personal backup repository for ComfyUI custom nodes, bringing together commonl
 
 ## Versions
 
+### v1.7.20
+
+- Subgraph floating panel ![Subgraph floating panel](./assets/subgraph+.webp)
+- H_Backdrop: preview the covered area before unfolding ![H_Backdrop](./assets/H_Backdrop.webp)
+
 ### v1.7.13
 
 - `ViggleSigmas` from Qwen-Image-2.1-viggle-turbo supports switching between 5 / 6 / 7 steps

@@ -2,6 +2,7 @@ import { app } from "../../scripts/app.js";
 import { guideColor, systemAccent, notifyHxdChange, showToast } from "./hxd_shared/core.mjs";
 import { enoughFor, lineUp, matchWidth, sameSize, sharedSides, spreadEvenly } from "./hxd_shared/line_up.mjs";
 import { outlineOf } from "./hxd_shared/outline.mjs";
+import { backdropBridge } from "./hxd_shared/backdrop_bridge.mjs";
 
 // Line up: with two or more nodes or groups selected, ComfyUI's selection
 // toolbar gets one button that pops out a small panel. The panel lines the
@@ -169,7 +170,7 @@ function pickedCount(canvas) {
   const { nodes, groups } = graphSets(canvas?.graph);
   let count = 0;
   for (const item of canvas?.selectedItems ?? []) if (nodes.has(item) || groups.has(item)) count++;
-  return count;
+  return count + backdropBridge.selected().length;
 }
 
 function selectionUnits(canvas) {
@@ -181,7 +182,19 @@ function selectionUnits(canvas) {
     item.recomputeInsideNodes?.();
     for (const child of item.children ?? item._children ?? []) carried.add(child);
   }
+  const backdrops = backdropBridge.selected();
+  const backdropSet = new Set(backdrops);
+  const carriedBackdrops = new Set();
+  for (const g of backdrops) {
+    for (const n of backdropBridge.membersOf(g)) carried.add(n);
+    for (const sub of backdropBridge.childrenOf(g)) if (!backdropSet.has(sub)) carriedBackdrops.add(sub);
+  }
   const units = [];
+  for (const g of backdrops) {
+    if (carriedBackdrops.has(g)) continue;
+    const rect = backdropBridge.rectOf(g);
+    if (rect) units.push({ item: g, group: true, backdrop: true, rect });
+  }
   for (const item of picked) {
     if (carried.has(item)) continue;
     const group = groups.has(item);
@@ -193,20 +206,25 @@ function selectionUnits(canvas) {
 }
 
 function isPinned(item) {
-  return item.pinned === true || item.flags?.pinned === true;
+  return item.pinned === true || item.flags?.pinned === true || backdropBridge.isPinned(item);
 }
 
-function moveUnit({ item, group, rect }, { x, y }) {
+function moveUnit({ item, group, backdrop, rect }, { x, y }) {
   const dx = x - rect.x;
   const dy = y - rect.y;
   if ((!dx && !dy) || isPinned(item)) return;
-  if (group) item.move(dx, dy);
+  if (backdrop) backdropBridge.moveTo(item, x, y);
+  else if (group) item.move(dx, dy);
   else item.pos = [item.pos[0] + dx, item.pos[1] + dy];
 }
 
-function resizeUnit({ item, group, rect }, { w, h }) {
+function resizeUnit({ item, group, backdrop, rect }, { w, h }) {
   if (isPinned(item) || item.flags?.collapsed) return;
   if (w === rect.w && h === rect.h) return;
+  if (backdrop) {
+    backdropBridge.resizeTo(item, w, h);
+    return;
+  }
   if (group) {
     item.resize(w, h);
     return;
@@ -233,6 +251,7 @@ function run(tool) {
     const places = tool.kind === "lineUp" ? lineUp(rects, tool.how) : spreadEvenly(rects, tool.how);
     units.forEach((unit, index) => moveUnit(unit, places[index]));
   }
+  if (units.some((unit) => unit.backdrop)) backdropBridge.markChanged();
   canvas.setDirty?.(true, true);
   notifyHxdChange();
   refreshPanel(true);

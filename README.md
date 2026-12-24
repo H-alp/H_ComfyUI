@@ -5,12 +5,15 @@
 
 ## 版本
 
+### v1.7.20
+- 子图浮窗 ![子图浮窗](./assets/subgraph+.webp)
+- H_Backdrop折叠后再展开可预览覆盖大小 ![H_Backdrop](./assets/H_Backdrop.webp)
 ### v1.7.13
 -  Qwen-Image-2.1-viggle-turbo ViggleSigmas 支持 5/6/7 步切换
 - H_SigmaResample 折线图底部新增相邻步长 Δσ 步长带，最大单步跨度自动高亮，可开关显示
 - H_Label、图像拼接 / 多图拼接新增「扩展画布」开关，文字标签可改为底部扩展画布、不遮挡原图
 - 修复与优化：H_Painter 补洞黑边、mask 与 RGB 模糊内核统一、重启后模糊滑杆同步；H_ColorCorrect 兼容 RGBA 并放宽参数行高；ImageDiffToMask 兼容 RGB / RGBA 混用；
-- 解决H_Backdrop的层级遮挡问题
+- H_Backdrop 层级排序，解决H_Backdrop的层级遮挡问题
 ### v1.7.6
 
 - `H_DisplayAny` 新增缓存快照：运行产物写入临时目录并随节点保存，上游断开后仍可读取缓存供给下游（图像组、文本、音频、视频）

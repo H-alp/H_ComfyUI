@@ -128,6 +128,31 @@ function clipWired(node) {
   return !!(slot && slot.link != null);
 }
 
+// 节点高度按栈内行数自适应：1.59 前端 DOMWidget 占位读 getMinHeight + computeLayoutSize，
+// 写死 160 会让只有 1 条 LoRA 时下方空出一大块。上限内精确贴合，超出后列表内部滚动。
+const STACK_BAR_H = 38;      // 顶部按钮栏 + 列表上下 padding
+const STACK_ROW_H = 38;      // 单行（含目录副行与行间距）；CLIP 强度仍在同一行内
+const STACK_EMPTY_H = 76;    // 空态提示两行
+const STACK_MAX_H = 340;     // 约 8 行；更多时列表内部滚动
+
+function stackHeightFor(node) {
+  const rows = readRows(node);
+  const body = rows.length ? rows.length * STACK_ROW_H : STACK_EMPTY_H;
+  return Math.min(STACK_MAX_H, STACK_BAR_H + body);
+}
+
+function applyStackHeight(node) {
+  const state = node._hxdPlora;
+  const widget = state?.widget;
+  if (!widget || state.disposed) return;
+  const h = stackHeightFor(node);
+  widget.options.getMinHeight = () => h;
+  widget.options.getMaxHeight = () => h;
+  widget.computeLayoutSize = () => ({ minHeight: h, maxHeight: h, minWidth: 1 });
+  node._widgetSlotsDirty = true;
+  node.setDirtyCanvas?.(true, true);
+}
+
 function renderRows(node) {
   const state = node._hxdPlora;
   if (!state || state.disposed) return;
@@ -140,6 +165,7 @@ function renderRows(node) {
     empty.className = "hxd-plora-empty";
     empty.textContent = "还没有 LoRA\n点上方按钮按目录挑选";
     list.appendChild(empty);
+    applyStackHeight(node);
     return;
   }
   rows.forEach((row, index) => {
@@ -210,6 +236,7 @@ function renderRows(node) {
     el.append(main);
     list.appendChild(el);
   });
+  applyStackHeight(node);
 }
 
 function addEmbeddedWidget(node) {
@@ -246,12 +273,15 @@ function addEmbeddedWidget(node) {
   const widget = node.addDOMWidget("hxd_lora_stack", "hxd_lora_stack", root, {
     serialize: false,
     hideOnZoom: false,
-    getMinHeight: () => 160,
-    getMaxHeight: () => undefined,
+    getMinHeight: () => stackHeightFor(node),
+    getMaxHeight: () => stackHeightFor(node),
     surfaces: { canvas: "shown", vueNode: "shown", panel: "never" },
   });
   widget.serialize = false;
-  widget.computeLayoutSize = () => ({ minHeight: 160, minWidth: 1 });
+  widget.computeLayoutSize = () => {
+    const h = stackHeightFor(node);
+    return { minHeight: h, maxHeight: h, minWidth: 1 };
+  };
   try {
     Object.defineProperty(widget.options, "canvasOnly", {
       configurable: true, enumerable: true,
