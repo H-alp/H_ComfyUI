@@ -6,7 +6,7 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import {
   watchPanelSource, scheduleRefresh, runWorkflowOnce,
-} from "./hxd_shared/panel_source.mjs";
+} from "./hxd_shared/panel_source.mjs?v=20261224c";
 import {
   CLASS, HIDDEN_INPUT, MAX_PAIRS,
   readStack, writeStack, injectedStackState, ensureEdgeWithPair,

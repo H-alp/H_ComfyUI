@@ -13,11 +13,12 @@
 
 import { app } from "../../scripts/app.js";
 import { createColorWheel } from "./hxd_shared/color_wheel.mjs";
-import { createCurveEditor } from "./hxd_shared/curve_editor.mjs";
-import { collectOutputTargets, runWorkflowOnce } from "./hxd_shared/panel_source.mjs";
+import { createCurveEditor } from "./hxd_shared/curve_editor.mjs?v=20261224c";
+import { collectOutputTargets, runWorkflowOnce } from "./hxd_shared/panel_source.mjs?v=20261224c";
+import { activateLiveRefresh, installLiveRefreshExitHooks, registerLiveRefreshController } from "./hxd_shared/live_refresh.mjs?v=20261224d";
 
 // 版本标记：控制台出现这行才说明浏览器已加载到本版（否则是缓存，需 Ctrl+F5）。
-console.log("[HXD.ColorCorrect] v14 roomy-rows loaded");
+console.log("[HXD.ColorCorrect] v20 relaxed-exit loaded");
 const NODE_TYPE = "H_ColorCorrect";
 const CHANNELS = ["r", "g", "b"];
 
@@ -43,8 +44,9 @@ export const CURVES = [
 ];
 const WHEEL_H = 150;
 const CURVE_H = 320;
-// 行高：桌面版新前端原生 widget 行高约 34px；29 行全原生会到 1100px+ 超出窗口。
-// 可见参数/按钮行覆盖 computeSize 到 COMPACT_ROW_H，在可读性与高度之间取折中（默认约 930px）。
+// 官方 Vue 节点默认单行占位：--node-widget-height 1.5rem(24px) + --node-widget-gap .25rem(4px) = 28px。
+// 可见参数/按钮行不覆盖 computeSize，完全沿用官方默认行距；节点高度仍按 29 行 × 28px 估算，
+// 只用于压回隐藏色轮/曲线造成的虚高，不参与行距控制。
 const COMPACT_ROW_H = 28;
 
 const wheelName = (w) => `hxd_cc_wheel_${w.tier}_${w.ctrl}`;
@@ -126,27 +128,6 @@ export function hxdCCNodeHeight(state, node) {
   }
   if (state?.ranges) h += curveWidgetHeight(node);
   return h;
-}
-
-/**
- * 给"可见"的原生 widget 覆盖 computeSize → 紧凑行高（隐藏的返回 0）。
- * 只处理：2 全局 + 20 主参数 + 4 组按钮 + Ranges + live + 状态栏。
- * 色轮/曲线编辑器已有自己的 computeSize（hidden?0:WHEEL_H / CURVE_H），不动。
- * 这样节点高度 ≈ 29×28 + 固定开销 ≈ 930px，比原生 34px 行高省约 170px 且行距舒展。
- */
-function applyCompactRows(node) {
-  const compact = (w) => {
-    if (!w) return;
-    w.computeSize = () => [Math.max(1, Number(w.width) || 210), w.hidden ? 0 : COMPACT_ROW_H];
-  };
-  for (const t of TIERS) for (const p of PARAMS) compact(findWidget(node, `${t}_${p}`));
-  compact(findWidget(node, "mix_luminance"));
-  compact(findWidget(node, "mix"));
-  for (const it of node._hxdCCBtns || []) compact(it.btn);
-  if (node._hxdCCRangeBtn) compact(node._hxdCCRangeBtn.btn);
-  if (node._hxdCCLiveBtn) compact(node._hxdCCLiveBtn.btn);
-  const st = findWidget(node, "hxd_cc_status");
-  if (st) { st.computeSize = () => [Math.max(1, Number(st.width) || 210), st.hidden ? 0 : 18]; }
 }
 
 function findWidget(node, name) {
@@ -410,7 +391,10 @@ app.registerExtension({
         state.groups[t] = saved === undefined ? def.groups[t] : !!saved;
       }
       state.ranges = node.properties?.[RANGES_PROP] === undefined ? def.ranges : !!node.properties[RANGES_PROP];
-      state.live = node.properties?.[LIVE_PROP] === undefined ? def.live : !!node.properties[LIVE_PROP];
+      // 实时刷新为会话内开关：默认关，重开工作流不恢复（由统一退出机制负责关闭）。
+      state.live = false;
+      try { if (node.properties?.[LIVE_PROP]) node.properties[LIVE_PROP] = false; } catch (_) {}
+      installLiveRefreshExitHooks();
 
       // 实时刷新：参数写回后防抖 260ms 局部重跑本链（仅下游输出节点，非全局）。
       // 铁律：绝不订阅 executed/execution_success 触发自身——会形成执行→提交→再执行自激。
@@ -425,10 +409,23 @@ app.registerExtension({
             node,
             status: (msg) => { if (statusEl) statusEl.textContent = msg; },
             afterRun: () => syncAll(node),
+            liveRefresh: true,
           });
         }, 260);
       };
       node._hxdCCRequestAutoRun = requestAutoRun;
+      // 统一退出入口：执行下一条命令 / 保存 / 重开工作流时由 live_refresh.mjs 调用。
+      const turnOff = () => {
+        const was = state.live;
+        state.live = false;
+        if (state.timer) { clearTimeout(state.timer); state.timer = null; }
+        try { if (node.properties) node.properties[LIVE_PROP] = false; } catch (_) {}
+        if (node._hxdCCLiveBtn?.btn) node._hxdCCLiveBtn.btn.name = liveLabel(false);
+        if (node._hxdCCStatus) node._hxdCCStatus.textContent = "";
+        return was;
+      };
+      node._hxdCCTurnOff = turnOff;
+      registerLiveRefreshController(node, turnOff);
 
       buildCurves(node, requestAutoRun);
       buildWheels(node, requestAutoRun);
@@ -477,7 +474,9 @@ app.registerExtension({
 
       node._hxdCCLiveBtn = {
         btn: node.addWidget("button", liveLabel(state.live), null, () => {
-          state.live = !state.live;
+          const next = !state.live;
+          if (next) activateLiveRefresh(node); // 全局互斥：打开本节点即关闭其他所有实时刷新
+          state.live = next;
           try { node.properties[LIVE_PROP] = state.live; } catch (_) {}
           refresh();
           if (state.live) requestAutoRun();
@@ -488,10 +487,6 @@ app.registerExtension({
       // 所有 widget 添加完毕后，把 8 个色轮从末尾移到各自 <tier>_<ctrl> 主参数下方。
       // 折叠按钮 / Ranges / 实时刷新仍在末尾，色轮夹在对应参数与下一个参数之间。
       applyWheelOrder(node);
-
-      // 行高折中：桌面版新前端默认 widget 行约 34px，29 行全原生会到 1100px+；
-      // 覆盖可见行 computeSize 到 28px，默认高度约 930px，兼顾可读性与窗口高度。必须在 refresh 前。
-      applyCompactRows(node);
 
       // 关键：新版 litegraph 每帧 _arrangeWidgets 会用 contentHeight 把节点 setSize 撑回去，
       // 且隐藏的色轮/曲线 DOMWidget 仍按原尺寸计入 contentHeight → 底部空白、虚高到 795px+。
@@ -534,6 +529,7 @@ app.registerExtension({
       node.onDraw = function (...a) { forceHeight(); return origOnDraw?.(...a); };
 
       refresh();
+      forceHeight(); // Vue 节点模式不跑 onDraw/arrange，初始化时先纠一次旧工作流遗留的虚高
       syncAll(node);
 
       // 自动诊断：延迟打印真实高度构成，用户截图即可，无需手动贴代码。
@@ -572,7 +568,7 @@ app.registerExtension({
           if (saved !== undefined) st.groups[t] = !!saved;
         }
         if (this.properties[RANGES_PROP] !== undefined) st.ranges = !!this.properties[RANGES_PROP];
-        if (this.properties[LIVE_PROP] !== undefined) st.live = !!this.properties[LIVE_PROP];
+        this._hxdCCTurnOff?.(); // 重新打开工作流时实时刷新一律关闭
       }
       this._hxdCCRefresh?.();
       try { requestAnimationFrame(() => syncAll(this)); } catch (_) { syncAll(this); }

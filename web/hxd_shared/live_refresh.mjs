@@ -1,7 +1,9 @@
 // 调色节点通用「实时刷新」：参数写回后防抖局部重跑本链，默认关。
 // 铁律：绝不订阅 executed / execution_success 触发自身，避免执行→提交→再执行自激。
 // 复用 panel_source.mjs 的 runWorkflowOnce（只排队本链下游输出节点，非全局）。
-import { collectOutputTargets, runWorkflowOnce } from "./panel_source.mjs";
+// 统一退出机制：执行下一条命令 / 保存工作流 / 重新打开工作流时，主动关闭所有节点的实时刷新。
+import { app } from "../../../scripts/app.js";
+import { collectOutputTargets, isLiveRefreshQueue, runWorkflowOnce } from "./panel_source.mjs?v=20261224c";
 
 export const LIVE_REFRESH_HEIGHT = 18;
 
@@ -20,8 +22,116 @@ export function liveRefreshLabel(on) {
   return on ? "实时刷新 ●" : "实时刷新 ○";
 }
 
+// 所有实时刷新开关的注册表：共享 attachLiveRefresh、H_ColorCorrect、H_NukeMerge 统一纳入。
+const liveControllers = new Set();
+let activeLiveController = null;
+/** 注册一个实时刷新开关控制器；turnOff(reason) 返回原本是否为开启态。 */
+export function registerLiveRefreshController(node, turnOff) {
+  const entry = { node, turnOff };
+  liveControllers.add(entry);
+  return () => {
+    if (activeLiveController === entry) activeLiveController = null;
+    liveControllers.delete(entry);
+  };
+}
+/**
+ * 全局互斥：开启某节点的实时刷新前，先关闭其余所有节点（含独立实现）。
+ * 返回是否找到该节点对应的控制器。
+ */
+export function activateLiveRefresh(node) {
+  for (const c of [...liveControllers]) {
+    if (c.node === node) continue;
+    try { c.turnOff("exclusive"); } catch (_) { /* 单节点异常不影响其余 */ }
+  }
+  const entry = [...liveControllers].find((c) => c.node === node) || null;
+  activeLiveController = entry;
+  return !!entry;
+}
+/** 当前处于开启态的节点（最多一个），供状态查询。 */
+export function getActiveLiveRefreshNode() {
+  return activeLiveController?.node ?? null;
+}
+/** 主动关闭所有节点的实时刷新（命令执行 / 保存 / 加载工作流）。 */
+export function turnOffAllLiveRefresh(reason = "") {
+  let closed = 0;
+  for (const c of [...liveControllers]) {
+    try { if (c.turnOff(reason)) closed++; } catch (_) { /* 单节点异常不影响其余 */ }
+  }
+  activeLiveController = null;
+  // 仅在确实关掉了开启态开关时打一行诊断，便于定位误触发来源（正常执行/保存不刷屏）。
+  if (closed > 0) {
+    const stack = (typeof Error !== "undefined" ? new Error().stack : "")?.split("\n").slice(2, 5).join(" | ") || "";
+    console.info(`[HXD.LiveRefresh] 退出实时刷新 reason=${reason} depth=${globalThis.__hxdLiveRefreshQueueDepth || 0} ${stack}`);
+  }
+  return closed;
+}
+
+const SAVE_COMMANDS = /^Comfy\.(SaveWorkflow|SaveWorkflowAs|ExportWorkflow)(\b|$)/;
+let keydownHooked = false;
+/** 幂等安装统一退出钩子；任一实时刷新节点创建时调用（可重复调用以补装 app.graph 钩子）。 */
+export function installLiveRefreshExitHooks() {
+  if (typeof window === "undefined") return;
+  // ① 执行下一条命令：非实时刷新自身发起的 queuePrompt 一律停掉所有实时刷新。
+  if (typeof app?.queuePrompt === "function" && !app.queuePrompt.__hxdLiveExit) {
+    const orig = app.queuePrompt;
+    const wrapped = function (...args) {
+      if (!isLiveRefreshQueue()) turnOffAllLiveRefresh("execute");
+      return orig.apply(this, args);
+    };
+    wrapped.__hxdLiveExit = true;
+    app.queuePrompt = wrapped;
+  }
+  // ② 保存 / 另存 / 导出：命令系统入口（新前端 Ctrl+S 与菜单都走 Comfy.SaveWorkflow*）。
+  const em = app?.extensionManager;
+  if (typeof em?.execute === "function" && !em.execute.__hxdLiveExit) {
+    const orig = em.execute;
+    const wrapped = function (commandId) {
+      if (typeof commandId === "string" && SAVE_COMMANDS.test(commandId)) turnOffAllLiveRefresh("save");
+      return orig.apply(this, arguments);
+    };
+    wrapped.__hxdLiveExit = true;
+    em.execute = wrapped;
+  }
+  // ③ 旧版前端 app.saveWorkflow / saveWorkflowAs 兼容。
+  for (const key of ["saveWorkflow", "saveWorkflowAs"]) {
+    if (typeof app?.[key] === "function" && !app[key].__hxdLiveExit) {
+      const orig = app[key];
+      const wrapped = function (...args) {
+        turnOffAllLiveRefresh("save");
+        return orig.apply(this, args);
+      };
+      wrapped.__hxdLiveExit = true;
+      app[key] = wrapped;
+    }
+  }
+  // ④ 刻意不挂钩 LGraph.prototype.serialize：前端在每次 queuePrompt 生成 extra_pnginfo.workflow、
+  //    以及执行结束后的状态/历史同步时都会调用 serialize，把序列化当作「用户保存」会导致
+  //    实时刷新刚自动跑完一次就被误关。真正的显式保存由 ②③⑥ 覆盖，不再误伤。
+  // ⑤ 重新打开工作流：loadGraphData 前停掉旧图上的所有实时刷新。
+  if (typeof app?.loadGraphData === "function" && !app.loadGraphData.__hxdLiveExit) {
+    const orig = app.loadGraphData;
+    const wrapped = function (...args) {
+      turnOffAllLiveRefresh("load");
+      return orig.apply(this, args);
+    };
+    wrapped.__hxdLiveExit = true;
+    app.loadGraphData = wrapped;
+  }
+  // ⑥ Ctrl/Cmd+S 兜底：保存命令可能由其他入口直接调用 workflowService。
+  if (!keydownHooked) {
+    keydownHooked = true;
+    window.addEventListener("keydown", (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.key?.toLowerCase() !== "s") return;
+      const t = e.target;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      turnOffAllLiveRefresh("save");
+    }, true);
+  }
+}
+
 /**
  * 给节点挂实时刷新按钮 + 状态栏 + 指定 widget 的自动重跑钩子。
+ * 实时刷新为会话内开关：默认关，且重新打开工作流一律关闭（不随工作流恢复）。
  * @param {object} node litegraph 节点
  * @param {object} opts
  * @param {string} [opts.prop] node.properties 中保存开关的 key（按节点类型区分）
@@ -30,15 +140,14 @@ export function liveRefreshLabel(on) {
  * @param {boolean} [opts.status] 是否加状态栏 DOMWidget，默认 true
  * @param {Function} [opts.afterRun] 每次局部运行成功后的回调
  * @returns {{state:object, button:object, statusEl:HTMLElement|null, requestAutoRun:Function,
- *            setStatus:Function, refresh:Function, dispose:Function, height:Function}}
+ *            turnOff:Function, setStatus:Function, refresh:Function, dispose:Function, height:Function}}
  */
 export function attachLiveRefresh(node, {
   prop = "hxd_live_refresh", watch = [], debounce = 260, status = true, afterRun = null,
 } = {}) {
-  const state = {
-    live: node?.properties?.[prop] === undefined ? false : !!node.properties[prop],
-    runBusy: false, timer: null, disposed: false,
-  };
+  installLiveRefreshExitHooks();
+  const state = { live: false, runBusy: false, timer: null, disposed: false };
+  try { if (node?.properties?.[prop]) node.properties[prop] = false; } catch (_) {}
 
   let statusEl = null;
   let statusWidget = null;
@@ -60,7 +169,7 @@ export function attachLiveRefresh(node, {
     // 没有下游输出节点时退化为「选中自身运行」——分析节点（OUTPUT_NODE）可直接 run。
     const found = collectOutputTargets(node);
     const targets = found.length ? found : (node?.id != null ? [String(node.id)] : []);
-    return runWorkflowOnce(state, { node, targets, status: setStatus, afterRun });
+    return runWorkflowOnce(state, { node, targets, status: setStatus, afterRun, liveRefresh: true });
   };
   const requestAutoRun = () => {
     if (!state.live || state.disposed) return;
@@ -84,7 +193,9 @@ export function attachLiveRefresh(node, {
   }
 
   const button = node.addWidget("button", liveRefreshLabel(state.live), null, () => {
-    state.live = !state.live;
+    const next = !state.live;
+    if (next) activateLiveRefresh(node); // 全局互斥：打开本节点即关闭其他所有实时刷新
+    state.live = next;
     try { node.properties[prop] = state.live; } catch (_) { /* 无 properties 时仅本次有效 */ }
     button.name = liveRefreshLabel(state.live);
     setStatus(state.live ? "实时刷新已开启" : "");
@@ -100,17 +211,27 @@ export function attachLiveRefresh(node, {
     node._widgetSlotsDirty = true;
   }
 
-  const refresh = () => {
-    state.live = node?.properties?.[prop] === undefined ? state.live : !!node.properties[prop];
-    button.name = liveRefreshLabel(state.live);
+  const turnOff = () => {
+    const was = state.live;
+    state.live = false;
+    if (state.timer) { clearTimeout(state.timer); state.timer = null; }
+    try { if (node?.properties) node.properties[prop] = false; } catch (_) {}
+    button.name = liveRefreshLabel(false);
+    setStatus("");
+    return was;
   };
+  const unregister = registerLiveRefreshController(node, turnOff);
+
+  // 恢复工作流后一律关闭：即便旧工作流 JSON 里残留 true 也不恢复。
+  const refresh = () => { state.live = false; button.name = liveRefreshLabel(false); };
   const dispose = () => {
     state.disposed = true;
+    unregister();
     if (state.timer) { clearTimeout(state.timer); state.timer = null; }
   };
 
   return {
-    state, button, statusEl, requestAutoRun, runNow, setStatus, refresh, dispose,
+    state, button, statusEl, requestAutoRun, runNow, turnOff, setStatus, refresh, dispose,
     height: () => (statusEl ? LIVE_REFRESH_HEIGHT : 0),
   };
 }

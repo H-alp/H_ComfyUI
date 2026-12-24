@@ -1,16 +1,20 @@
 // 调色节点通用「就近色轮行」：每个带色轮的参数自带一个「高级 ▸」按钮，
 // 展开后色轮就近出现在该参数下方；实时刷新与状态栏统一置顶；节点高度按状态精确保持。
-// 参考 H_ColorCorrect v13 的收纳/锁高做法，供 H_Grade / H_Glow 等复用。
+// 参考 H_ColorCorrect v15 的收纳/锁高做法，供 H_Grade / H_Glow 等复用。
 //
 // 结构：实时刷新 ○ / 状态栏 / [参数 高级▸ → 主参数 → 色轮] × N / 其余参数 / 隐藏分通道。
-// 铁律：色轮 DOMWidget 折叠时 getMinHeight/computeSize 必须返回 0，且 DOM 要 display:none，
-// 否则新版 litegraph 仍按 150px 占位，节点底部出现大块空白。
+// 铁律①：色轮 DOMWidget 折叠时 getMinHeight/computeSize 必须返回 0，且 DOM 要 display:none，
+//         否则新版 litegraph 仍按 150px 占位，节点底部出现大块空白。
+// 铁律②：可见参数/按钮行不覆盖 computeSize，完全沿用官方默认行距（24px + 4px gap = 28px），
+//         否则参数会全挤在一起。NATIVE_ROW_H 只用于节点高度估算，不参与行距控制。
 
 import { createColorWheel } from "./color_wheel.mjs";
-import { attachLiveRefresh } from "./live_refresh.mjs";
+import { attachLiveRefresh } from "./live_refresh.mjs?v=20261224d";
 
 export const INLINE_WHEEL_H = 150;
-export const COMPACT_ROW_H = 16;
+// 官方 Vue 节点默认单行占位：--node-widget-height 1.5rem(24px) + --node-widget-gap .25rem(4px) = 28px。
+export const NATIVE_ROW_H = 28;
+export const COMPACT_ROW_H = NATIVE_ROW_H; // 兼容旧导出名
 export const TITLE_AND_SLOTS = 118;
 
 /**
@@ -40,17 +44,17 @@ export function inlineWheelOrder(names, specs = []) {
   return out;
 }
 
-/** 纯函数：节点高度 = 可见行×紧凑行高 + 固定开销 + 展开色轮数×色轮高。 */
+/** 纯函数：节点高度 = 可见行×官方默认行高 + 固定开销 + 展开色轮数×色轮高。 */
 export function inlineWheelHeight({
   rowCount = 0, openCount = 0, wheelHeight = INLINE_WHEEL_H,
-  compactRow = COMPACT_ROW_H, titleAndSlots = TITLE_AND_SLOTS, extra = 0,
+  rowHeight = NATIVE_ROW_H, titleAndSlots = TITLE_AND_SLOTS, extra = 0,
 } = {}) {
   return Math.max(1, Math.round(
-    rowCount * compactRow + titleAndSlots + openCount * wheelHeight + extra));
+    rowCount * rowHeight + titleAndSlots + openCount * wheelHeight + extra));
 }
 
 /**
- * 给节点挂完整就近色轮面板（含实时刷新、紧凑行高、状态锁高）。
+ * 给节点挂完整就近色轮面板（含实时刷新、官方默认行距、状态锁高）。
  * @param {object} node litegraph 节点
  * @param {object} opts
  * @param {Array} opts.specs [{key,label,param,title,fallback,max,globalName,getRgb,setRgb}]
@@ -63,7 +67,7 @@ export function inlineWheelHeight({
 export function attachInlineWheels(node, {
   specs = [], propPrefix = "hxd_inline", liveProp = "hxd_inline_live",
   watch = [], hideNames = [], baseRows = 0,
-  wheelHeight = INLINE_WHEEL_H, compactRow = COMPACT_ROW_H,
+  wheelHeight = INLINE_WHEEL_H, rowHeight = NATIVE_ROW_H,
   titleAndSlots = TITLE_AND_SLOTS, afterRun = null,
 } = {}) {
   const findWidget = (name) => node?.widgets?.find((w) => w.name === name);
@@ -114,7 +118,6 @@ export function attachInlineWheels(node, {
     wheels.push({ spec: s, wheel, widget, button, name, btnLabel, btnProp });
   }
 
-  const wheelWidgets = new Set(wheels.map((w) => w.widget));
   const collapseDom = (root, hide) => {
     if (!root) return;
     const st = root.style;
@@ -127,19 +130,11 @@ export function attachInlineWheels(node, {
     }
   };
 
-  const applyCompactRows = () => {
-    for (const w of node.widgets || []) {
-      if (!w || wheelWidgets.has(w)) continue;
-      const h = w.name === "hxd_live_status" ? 18 : compactRow;
-      w.computeSize = () => [Math.max(1, Number(w.width) || 210), w.hidden ? 0 : h];
-    }
-  };
-
   const rowCount = () => baseRows + specs.length + 2; // 主参数 + 每组按钮 + 实时刷新按钮 + 状态栏
   const getHeight = () => inlineWheelHeight({
     rowCount: rowCount(),
     openCount: specs.filter((s) => state[s.key]).length,
-    wheelHeight, compactRow, titleAndSlots,
+    wheelHeight, rowHeight, titleAndSlots,
   });
 
   const forceHeight = () => {
@@ -174,7 +169,6 @@ export function attachInlineWheels(node, {
       const order = inlineWheelOrder(node.widgets.map((w) => w.name), specs);
       node.widgets = order.map((n) => byName.get(n)).filter(Boolean);
     }
-    applyCompactRows();
     node._widgetSlotsDirty = true;
     scheduleReflow();
     node.setDirtyCanvas?.(true, true);

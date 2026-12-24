@@ -8,7 +8,7 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import {
   resolvePanelSource, watchPanelSource, scheduleRefresh, runWorkflowOnce,
-} from "./hxd_shared/panel_source.mjs";
+} from "./hxd_shared/panel_source.mjs?v=20261224c";
 import {
   CLASS, HIDDEN_INPUT, PROP, MAX_BOXES, MAX_DESC, MAX_TEXT, TYPES, DEFAULT_TYPE,
   colorOf, rgbaOf, inkOn, colorFor, rgbaFor, inkFor, parseColor, parseType,

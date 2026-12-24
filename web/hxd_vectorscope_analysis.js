@@ -3,8 +3,8 @@
 import { app } from "../../scripts/app.js";
 import { blitPixels, drawScopeGraticule, vectorscopePixels, vectorscopeFromRgba } from "./hxd_shared/scope_canvas.mjs";
 import { pixelsFromUrl } from "./hxd_shared/histogram.mjs";
-import { resolvePanelSource, watchPanelSource } from "./hxd_shared/panel_source.mjs";
-import { attachLiveRefresh } from "./hxd_shared/live_refresh.mjs";
+import { resolvePanelSource, watchPanelSource } from "./hxd_shared/panel_source.mjs?v=20261224c";
+import { attachLiveRefresh } from "./hxd_shared/live_refresh.mjs?v=20261224d";
 
 const NODE_TYPE = "H_VectorscopeAnalysis";
 const PANEL_WIDGET = "hxd_vs_panel";

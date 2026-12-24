@@ -7,7 +7,7 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import {
   panelSourceUrl, refUrl, watchPanelSource, scheduleRefresh, runWorkflowOnce,
-} from "./hxd_shared/panel_source.mjs";
+} from "./hxd_shared/panel_source.mjs?v=20261224c";
 import {
   HANDLE, HANDLE_CURSOR, sourceRect, rectPx, centerOf, centerPlaceRect,
 } from "./hxd_shared/transform_geom.mjs";
@@ -17,6 +17,7 @@ import {
   quadToWidgets as cpQuadToWidgets, resetWidgets as cpResetWidgets, CORNER_IDS,
 } from "./hxd_shared/cornerpin_geom.mjs";
 import { hxdAdvancedToggleHidden } from "./hxd_shared/advanced_toggle.mjs";
+import { activateLiveRefresh, installLiveRefreshExitHooks, registerLiveRefreshController } from "./hxd_shared/live_refresh.mjs?v=20261224d";
 
 const CLASS = "H_Merge";
 const TRANSFORM_CLASS = "H_Transform";
@@ -436,11 +437,13 @@ function createEditor(node) {
     node, root, viewport, canvas, ctx, widget: domWidget, status,
     imgB: null, imgA: null, imgSrcA: null, iw: 0, ih: 0, sw: 0, sh: 0, bw: 0, bh: 0,
     rectInfo: null, aBox: { x: 0, y: 0, w: 1, h: 1 }, drag: null, disposed: false, showA: true,
-    autoRun: !!node.properties?.hxdMergeAutoRun, // 实时刷新开关（默认关=静默，绝不自动排队）
+    autoRun: false, // 实时刷新为会话内开关：默认关，重开工作流不恢复
     autoTimer: null, // 防抖：一次拖拽只触发一次局部重跑
     feedbackTnode: null, unbindFeedback: null, writingTransform: false, // 参数反馈订阅 / 写回防抖
   };
   node[W] = state;
+  try { if (node.properties?.hxdMergeAutoRun) node.properties.hxdMergeAutoRun = false; } catch (_) {}
+  installLiveRefreshExitHooks();
 
   // transformNode() 语义扩展为「A 口前景节点」（H_Transform / H_CornerPin 均可），
   // 让 format 匹配 / 参数反馈 / 图源加载三类既有路径对 CornerPin 一并生效。
@@ -669,6 +672,7 @@ function createEditor(node) {
         node,
         status: (msg) => { status.textContent = msg; },
         afterRun: () => state.refresh(),
+        liveRefresh: true,
       });
     }, 260);
   };
@@ -870,10 +874,22 @@ function createEditor(node) {
       : "实时刷新：关。拖动只做前端预览、不排队，需手动 Run 出图。点击打开";
   };
   state.syncLiveBtn = syncLiveBtn;
+  // 统一退出入口：执行下一条命令 / 保存 / 重开工作流时由 live_refresh.mjs 调用。
+  state.turnOff = () => {
+    const was = state.autoRun;
+    state.autoRun = false;
+    clearTimeout(state.autoTimer); state.autoTimer = null;
+    try { if (node.properties) node.properties.hxdMergeAutoRun = false; } catch (_) {}
+    syncLiveBtn();
+    return was;
+  };
+  const unregisterLive = registerLiveRefreshController(node, state.turnOff);
   syncLiveBtn();
   liveBtn.addEventListener("click", (e) => {
     e.stopPropagation();
-    state.autoRun = !state.autoRun;
+    const next = !state.autoRun;
+    if (next) activateLiveRefresh(node); // 全局互斥：打开本节点即关闭其他所有实时刷新
+    state.autoRun = next;
     try { node.properties.hxdMergeAutoRun = state.autoRun; } catch (_) {}
     syncLiveBtn();
     if (state.autoRun) requestAutoRun(); // 打开即触发一次，让当前参数真正生效
@@ -888,7 +904,7 @@ function createEditor(node) {
   })(node.onConnectionsChange);
   node.onRemoved = ((orig) => function () {
     if (state.disposed) return;
-    state.disposed = true; unwatch?.(); ro?.disconnect();
+    state.disposed = true; unregisterLive?.(); unwatch?.(); ro?.disconnect();
     clearTimeout(state.autoTimer); state.autoTimer = null;
     try { state.unbindFeedback?.(); } catch (_) {}
     state.unbindFeedback = null; state.feedbackTnode = null;
@@ -921,9 +937,8 @@ app.registerExtension({
       if (!this[W]) { try { createEditor(this); } catch (_) {} }
       const st = this[W];
       if (st && !st.disposed) {
-        // configure 才恢复 node.properties：回读实时刷新开关并同步按钮高亮。
-        st.autoRun = !!this.properties?.hxdMergeAutoRun;
-        st.syncLiveBtn?.();
+        // 重新打开工作流时实时刷新一律关闭，不随 node.properties 恢复。
+        st.turnOff?.();
         queueMicrotask(() => { if (!st.disposed) st.refresh(); });
       }
       // properties 恢复晚于 onNodeCreated：再同步一次高级显隐、按钮文本与节点尺寸。

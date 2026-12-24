@@ -8,11 +8,11 @@
 //   不传 globalName（gain 标量不是死参数，镜像会双重缩放）。
 import { app } from "../../scripts/app.js";
 import { attachAdvancedWheelPanel, chainPanelConfigure } from "./hxd_shared/advanced_wheel_panel.mjs";
-import { attachInlineWheels } from "./hxd_shared/inline_wheel_panel.mjs";
+import { attachInlineWheels } from "./hxd_shared/inline_wheel_panel.mjs?v=20261224c";
 import { hexToRgb, rgbToHex } from "./hxd_shared/color_wheel.mjs";
 import { normalizeHex } from "./hxd_shared/color_picker.mjs";
 
-console.log("[HXD.Glow] v1 inline-wheels-live-top loaded");
+console.log("[HXD.Glow] v4 relaxed-exit loaded");
 
 const PANEL_CONSTANT = "hxd_constant_wheel_panel";
 const GLOW_WHEELS = [

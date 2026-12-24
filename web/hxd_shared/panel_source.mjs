@@ -16,6 +16,15 @@ export const SOURCE_KEY = "hxd_panel_source";
 const LEGACY_KEY = "hxd_crop_source";
 const PANEL_FILE_PREFIX = "hxd_panel_src_";
 
+// 实时刷新自身发起的 app.queuePrompt 计数：统一退出机制据此区分「用户执行下一条命令」与
+// 「实时刷新自动局部重跑」，避免实时刷新刚启动就被自己关掉。
+// 必须挂在 globalThis 上：panel_source.mjs 同时被带/不带 ?v= 的 URL 导入，ES 模块按 URL
+// 缓存会产生多份实例，模块级变量会各自为政，导致发起方与判定方读不到同一份深度。
+const LIVE_QUEUE_KEY = "__hxdLiveRefreshQueueDepth";
+export function isLiveRefreshQueue() {
+  return (globalThis[LIVE_QUEUE_KEY] || 0) > 0;
+}
+
 // 与后端 nodes/helpers/panel_source.py 完全一致的清洗规则。
 function _safeId(nodeId) {
   const raw = nodeId == null ? "" : String(nodeId);
@@ -265,7 +274,7 @@ export function collectOutputTargets(node, graph) {
  * beforeRun 用来在提交前同步面板状态（Painter 的隐藏 state / 局部重绘的磁盘蒙版 /
  * 裁剪框 widget）。afterRun 在 execution_success 后调用，只重取缓存图，不排队。
  */
-export async function runWorkflowOnce(state, { node, targets: explicitTargets, beforeRun, afterRun, status } = {}) {
+export async function runWorkflowOnce(state, { node, targets: explicitTargets, beforeRun, afterRun, status, liveRefresh = false } = {}) {
   if (!state || state.runBusy) {
     status?.("已有运行在进行中");
     return false;
@@ -311,7 +320,14 @@ export async function runWorkflowOnce(state, { node, targets: explicitTargets, b
     status?.("已提交局部运行…");
     // 第三参数 queueNodeIds → api.queuePrompt 的 partial_execution_targets。
     // 后端 on_prompt_handler 会把数字 id 统一成字符串，避免 prompt_no_outputs。
-    const result = await app.queuePrompt(0, 1, { queueNodeIds: targets });
+    let result;
+    if (liveRefresh) {
+      globalThis[LIVE_QUEUE_KEY] = (globalThis[LIVE_QUEUE_KEY] || 0) + 1;
+      try { result = await app.queuePrompt(0, 1, { queueNodeIds: targets }); }
+      finally { globalThis[LIVE_QUEUE_KEY] = Math.max(0, (globalThis[LIVE_QUEUE_KEY] || 1) - 1); }
+    } else {
+      result = await app.queuePrompt(0, 1, { queueNodeIds: targets });
+    }
     if (result === false) finish(false, "运行未提交");
     return true;
   } catch (error) {

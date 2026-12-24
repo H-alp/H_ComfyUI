@@ -12,9 +12,9 @@
 // 与 hxd_shared/color_wheel.mjs（createColorWheel）。
 
 import { app } from "../../scripts/app.js";
-import { attachInlineWheels } from "./hxd_shared/inline_wheel_panel.mjs";
+import { attachInlineWheels } from "./hxd_shared/inline_wheel_panel.mjs?v=20261224c";
 
-console.log("[HXD.Grade] v1 inline-wheels-live-top loaded");
+console.log("[HXD.Grade] v4 relaxed-exit loaded");
 
 const NODE_TYPE = "H_Grade";
 const CHANNELS = ["r", "g", "b"];

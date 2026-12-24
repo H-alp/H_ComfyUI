@@ -578,6 +578,8 @@ const CSS = `
 .hxd-ce-lg{border:1px solid #444;background:#222;color:#ddd;border-radius:3px;padding:1px 6px;font-size:10px;cursor:pointer;}
 .hxd-ce-lg.on{border-color:#fff;color:#fff;font-weight:600;}
 .hxd-ce-lg .dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:3px;vertical-align:middle;}
+.hxd-ce-lg.dot-only{display:inline-flex;align-items:center;justify-content:center;padding:1px 5px;min-width:16px;line-height:1;}
+.hxd-ce-lg.dot-only .dot{width:9px;height:9px;margin-right:0;}
 .hxd-ce-link{border:1px solid #555;background:#222;color:#999;border-radius:3px;padding:1px 5px;font-size:11px;line-height:1;cursor:pointer;user-select:none;}
 .hxd-ce-link.on{border-color:#ffd24a;color:#ffd24a;background:#2b2618;}
 .hxd-ce-actions{margin-left:auto;display:inline-flex;align-items:center;gap:5px;}
@@ -626,10 +628,12 @@ function setWidgetValue(widget, node, value) {
  * @param {boolean} [opts.linkEnabled] 四通道独立调色时的「链接」开关（master→R/G/B），默认 false
  * @param {(enabled:boolean)=>void} [opts.onLinkChange] 链接开关变化回调（用于持久化）
  * @param {()=>void} [opts.onCurveChange] 曲线点写回后的回调（用于即时预测调色后直方图）
+ * @param {boolean} [opts.legendDotsOnly] 图例只显示通道色点、隐藏文字（名称保留在 title 提示中）
  * @returns {{root:HTMLElement, sync:()=>void, resetDefault:()=>boolean, setHistogram:(data:object|null)=>void, getHeight:()=>number, onResize:(cb:Function)=>Function, dispose:()=>void}}
  */
 export function createCurveEditor({ node, curves, title, onReset, independent = false, hintText,
-  histogramSources, histogramSource, onHistogramSource, linkEnabled = false, onLinkChange, onCurveChange } = {}) {
+  histogramSources, histogramSource, onHistogramSource, linkEnabled = false, onLinkChange, onCurveChange,
+  legendDotsOnly = false } = {}) {
   ensureCSS();
   const defs = curves || [];
   const solo = independent || defs.length !== 3;
@@ -679,11 +683,16 @@ export function createCurveEditor({ node, curves, title, onReset, independent = 
   }
   const lgBtns = defs.map((d, i) => {
     const b = document.createElement("button");
-    b.className = "hxd-ce-lg" + (i === 0 ? " on" : "");
+    b.className = "hxd-ce-lg" + (legendDotsOnly ? " dot-only" : "") + (i === 0 ? " on" : "");
+    b.type = "button";
+    const label = d.title || d.name;
+    b.title = label;
+    b.setAttribute("aria-label", label);
     const dot = document.createElement("span");
     dot.className = "dot";
     dot.style.background = d.color || "#4aa8ff";
-    b.append(dot, document.createTextNode(d.title || d.name));
+    b.append(dot);
+    if (!legendDotsOnly) b.append(document.createTextNode(label));
     b.addEventListener("click", () => {
       active = i;
       lgBtns.forEach((x, j) => x.classList.toggle("on", j === i));

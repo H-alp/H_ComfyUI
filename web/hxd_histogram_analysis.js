@@ -2,8 +2,8 @@
 // 数据源优先级：本节点 executed 回传的 histogram JSON（后端 256 bin） > 输入图预览（前端 128 bin）。
 import { app } from "../../scripts/app.js";
 import { drawHistogram, histogramFromUrl, normalizeHistogram } from "./hxd_shared/histogram.mjs";
-import { resolvePanelSource, watchPanelSource } from "./hxd_shared/panel_source.mjs";
-import { attachLiveRefresh } from "./hxd_shared/live_refresh.mjs";
+import { resolvePanelSource, watchPanelSource } from "./hxd_shared/panel_source.mjs?v=20261224c";
+import { attachLiveRefresh } from "./hxd_shared/live_refresh.mjs?v=20261224d";
 
 const NODE_TYPE = "H_HistogramAnalysis";
 const PANEL_WIDGET = "hxd_hist_panel";

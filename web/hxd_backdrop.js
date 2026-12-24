@@ -49,7 +49,10 @@ function defaultGroup() {
 function gZOrder(g) { return Number.isFinite(g?.zOrder) ? Math.max(-99, Math.min(99, Math.round(g.zOrder))) : 0; }
 function newId() { return "hxd_" + Date.now().toString(36) + "_" + (newId._n = (newId._n || 0) + 1) + "_" + Math.random().toString(36).slice(2, 6); }
 
-function curGraph() { return app.canvas?.graph || app.graph; }
+// 当前参与绘制/交互的画布：主画布 app.canvas，浮窗打开时由 __hxdBackdropDrawForCanvas 临时切换
+let _canvasOverride = null;
+function activeCanvas() { return _canvasOverride || globalThis.__hxdActiveFloatCanvas || app.canvas; }
+function curGraph() { return activeCanvas()?.graph || app.graph; }
 function ensureGroups() {
   const g = curGraph();
   if (!g) return [];
@@ -659,8 +662,8 @@ function btnScale(g) {
 
 /* ----- 折叠栏共同计时：背板内所有节点共用一只表，挂在折叠条右下角 -----
  * 与 hxd_profiler_badge.js 节点右下角耗时徽章同款（主题蓝底白字，x.xxs / xxxms）。
- * 执行事件驱动：板内首节点开始 → 起表；板内其余节点沿用同一只表；执行离开该背板 /
- * 整图结束 → 停表并冻结本次共同耗时。刷新由 100ms 心跳驱动，仅在跑表时重绘。
+ * 执行事件驱动：板内首节点开始 → 起表并挂出徽章；板内其余节点沿用同一只表；执行离开该背板 /
+ * 整图结束 → 停表冻结本次共同耗时并隐藏徽章（空闲不常驻）。刷新由 100ms 心跳驱动，仅在跑表时重绘。
  */
 const FOLD_CLOCK_W = 52;                 // 蓝底白字耗时徽章（"6.20s" / "999ms"）
 const FOLD_CLOCK_TICK_MS = 100;
@@ -677,6 +680,11 @@ function foldTimerOf(g) {
 function foldClockMs(g, now) {
   const t = foldTimerOf(g);
   return t.running ? Math.max(0, now - t.start) : Math.max(0, t.lastMs || 0);
+}
+/** 仅在板内节点正在渲染（跑表）时挂右下角蓝色计时徽章，空闲不常驻 0ms。 */
+function foldClockVisible(g) {
+  const t = _foldTimers.get(String(g.id));
+  return !!(t && t.running);
 }
 // 与 hxd_profiler_badge.js 的 formatTime 完全同口径：>=1000ms 为 "x.xxs"，否则整数 "xxxms"
 function fmtFoldClock(ms) {
@@ -910,7 +918,7 @@ function drawOne(ctx, g) {
   const tColor = gTitleColor(g), bColor = gBodyColor(g);
   const tA = gTitleAlpha(g), bA = gBodyAlpha(g), fs = gFontSize(g), hH = headerH(g);
   const sel = _selectedIds.has(g.id);
-  const scale = app.canvas?.ds?.scale || 1;
+  const scale = activeCanvas()?.ds?.scale || 1;
   const tInk = ink(tColor);
   const revealed = (g.id === _hoverId) || sel;
   const layout = headerButtons(g, revealed);
@@ -1018,7 +1026,7 @@ function drawOne(ctx, g) {
 function drawUnfoldPreview(ctx, g) {
   if (!g.folded || !_hotBtn || _hotBtn.gid !== g.id || _hotBtn.key !== "unfold") return;
   const { w, h } = openedSize(g);
-  const scale = app.canvas?.ds?.scale || 1;
+  const scale = activeCanvas()?.ds?.scale || 1;
   ctx.save();
   ctx.fillStyle = "rgba(11,140,233,0.06)";
   roundRect(ctx, g.x, g.y, w, h, 8); ctx.fill();
@@ -1031,8 +1039,48 @@ function drawUnfoldPreview(ctx, g) {
 
 /* ----- 绘制注册：画在 bgcanvas ----- */
 let _drawCtx = null; // 背板绘制用 ctx（onDrawBackground 注入），供 Markdown 链接命中复用
-function repaint() { try { app.canvas?.setDirty(true, true); } catch (_e) {} }
+function repaint() {
+  try { app.canvas?.setDirty(true, true); } catch (_e) {}
+  try { window.__hxdBackdropFloatCanvas?.setDirty?.(true, true); } catch (_e) {}
+}
 function markChanged() { try { app.graph?.change?.(); } catch (_e) {} repaint(); }
+// 背板绘制主体：读当前 activeCanvas 对应 graph 的 extra，供主画布与子图浮窗共用
+function drawBackdrops(ctx, area) {
+  // 主画布与浮窗可能显示不同图，折叠隐藏成员映射须按当前图重建
+  invalidateHidden();
+  _drawCtx = ctx; // 缓存绘制 ctx：链接命中复用同一 measureText 环境，保证所见即所点
+  try {
+    const gs = orderedGroups();
+    if (gs.length) {
+      const { hiddenGroups } = hiddenMaps();
+      const va = (area && area.length >= 4 && area[2] > 0 && area[3] > 0) ? area : null;
+      ctx.save();
+      for (const g of gs) {
+        if (hiddenGroups.has(String(g.id))) continue;
+        if (va && (g.x > va[0] + va[2] || g.x + g.w < va[0] || g.y > va[1] + va[3] || g.y + g.h < va[1])) continue;
+        drawOne(ctx, g);
+      }
+      // 折叠条右下角计时徽章挂在条外，统一画在所有背板之后，避免被相邻背板盖住
+      for (const g of gs) {
+        if (!g.folded || hiddenGroups.has(String(g.id))) continue;
+        if (va && (g.x > va[0] + va[2] || g.x + g.w < va[0] || g.y > va[1] + va[3] || g.y + g.h + 30 < va[1])) continue;
+        const c = headerButtons(g, true).clock;
+        if (c && foldClockVisible(g)) drawFoldClock(ctx, g, c, performance.now());
+      }
+      // 展开区域虚线预览画在所有背板之后，避免被其他背板遮住
+      if (_hotBtn && _hotBtn.key === "unfold") {
+        const target = gs.find((g) => g.id === _hotBtn.gid && g.folded && !hiddenGroups.has(String(g.id)));
+        if (target) {
+          const pv = openedSize(target);
+          if (!va || !(target.x > va[0] + va[2] || target.x + pv.w < va[0] || target.y > va[1] + va[3] || target.y + pv.h < va[1])) {
+            drawUnfoldPreview(ctx, target);
+          }
+        }
+      }
+      ctx.restore();
+    }
+  } catch (err) { console.warn("[HXD Backdrop] 绘制失败", err); }
+}
 function installDraw() {
   const c = app.canvas;
   if (!c) { setTimeout(installDraw, 150); return; }
@@ -1041,41 +1089,17 @@ function installDraw() {
   const prev = (typeof prevFn === "function") ? (...a) => prevFn.apply(c, a) : null;
   c.onDrawBackground = function (ctx, area) {
     if (prev) { try { prev(ctx, area); } catch (_e) {} }
-    _drawCtx = ctx; // 缓存绘制 ctx：链接命中复用同一 measureText 环境，保证所见即所点
-    try {
-      const gs = orderedGroups();
-      if (gs.length) {
-        const { hiddenGroups } = hiddenMaps();
-        const va = (area && area.length >= 4 && area[2] > 0 && area[3] > 0) ? area : null;
-        ctx.save();
-        for (const g of gs) {
-          if (hiddenGroups.has(String(g.id))) continue;
-          if (va && (g.x > va[0] + va[2] || g.x + g.w < va[0] || g.y > va[1] + va[3] || g.y + g.h < va[1])) continue;
-          drawOne(ctx, g);
-        }
-        // 折叠条右下角计时徽章挂在条外，统一画在所有背板之后，避免被相邻背板盖住
-        for (const g of gs) {
-          if (!g.folded || hiddenGroups.has(String(g.id))) continue;
-          if (va && (g.x > va[0] + va[2] || g.x + g.w < va[0] || g.y > va[1] + va[3] || g.y + g.h + 30 < va[1])) continue;
-          const c = headerButtons(g, true).clock;
-          if (c) drawFoldClock(ctx, g, c, performance.now());
-        }
-        // 展开区域虚线预览画在所有背板之后，避免被其他背板遮住
-        if (_hotBtn && _hotBtn.key === "unfold") {
-          const target = gs.find((g) => g.id === _hotBtn.gid && g.folded && !hiddenGroups.has(String(g.id)));
-          if (target) {
-            const pv = openedSize(target);
-            if (!va || !(target.x > va[0] + va[2] || target.x + pv.w < va[0] || target.y > va[1] + va[3] || target.y + pv.h < va[1])) {
-              drawUnfoldPreview(ctx, target);
-            }
-          }
-        }
-        ctx.restore();
-      }
-    } catch (err) { console.warn("[HXD Backdrop] 绘制失败", err); }
+    drawBackdrops(ctx, area);
   };
   c._hxdBgWrapped = true;
 }
+// 子图浮窗第二画布绘制背板：同步切换图上下文，结束后还原，绝不污染主画布绘制缓存
+window.__hxdBackdropDrawForCanvas = function (c, ctx, area) {
+  if (!c) return;
+  const prevCanvas = _canvasOverride, prevCtx = _drawCtx;
+  _canvasOverride = c;
+  try { drawBackdrops(ctx, area); } finally { _canvasOverride = prevCanvas; _drawCtx = prevCtx; }
+};
 
 /* ----- 选中 ----- */
 function clearNativeSelection() {
@@ -2297,7 +2321,7 @@ function installAlignBridge() {
 /* ----- boot：模块加载即执行（不依赖 setup）----- */
 function bootBackdrop() {
   // 稳定的加载自检标记：只描述当前具备的能力，不再随每次小改递增版本号。
-  console.log("[HXD Backdrop] READY（折叠 / Markdown / 背板复制粘贴：嵌套子背板 + 跨页面 localStorage）；看到此行即最新代码");
+  console.log("[HXD Backdrop] READY（折叠 / Markdown / 背板复制粘贴：嵌套子背板 + 跨页面 localStorage；计时仅在渲染中显示）；看到此行即最新代码");
   installDraw(); installPersistence(); installCopyPaste(); installFoldHooks(); installExecListeners(); installAlignBridge();
   window.addEventListener("pointerdown", onDown, true);
   window.addEventListener("pointermove", onHover, false);

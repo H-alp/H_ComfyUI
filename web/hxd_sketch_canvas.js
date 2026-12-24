@@ -13,7 +13,7 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import {
   resolvePanelSource, watchPanelSource, scheduleRefresh, runWorkflowOnce,
-} from "./hxd_shared/panel_source.mjs";
+} from "./hxd_shared/panel_source.mjs?v=20261224c";
 
 const NODE_TYPE = "SketchCanvas";
 const W = "hxd_sketch_canvas";

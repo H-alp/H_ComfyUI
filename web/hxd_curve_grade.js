@@ -3,10 +3,10 @@
 // 输出直方图：先按当前曲线从输入直方图即时预测（拖动即有反馈），执行完成后读后端真实输出图覆盖；
 // 异步读取带代次号，防止旧请求晚到覆盖新结果。
 import { app } from "../../scripts/app.js";
-import { applyCurvesToHistogram, createCurveEditor, parseCurvePoints } from "./hxd_shared/curve_editor.mjs";
+import { applyCurvesToHistogram, createCurveEditor, parseCurvePoints } from "./hxd_shared/curve_editor.mjs?v=20261224c";
 import { histogramFromUrl } from "./hxd_shared/histogram.mjs";
-import { panelOutputFilename, refUrl, resolvePanelSource, watchPanelSource } from "./hxd_shared/panel_source.mjs";
-import { attachLiveRefresh } from "./hxd_shared/live_refresh.mjs";
+import { panelOutputFilename, refUrl, resolvePanelSource, watchPanelSource } from "./hxd_shared/panel_source.mjs?v=20261224c";
+import { attachLiveRefresh } from "./hxd_shared/live_refresh.mjs?v=20261224d";
 
 const NODE_TYPE = "H_CurveGrade";
 const CURVE_WIDGET = "hxd_cg_curves";
@@ -20,7 +20,7 @@ const CURVES = [
   { name: "blue_curve", title: "blue", color: "#6b9dff", fallback: [[0, 0], [1, 1]] },
 ];
 
-console.log("[HXD.CurveGrade] v7 master-link+output-hist loaded");
+console.log("[HXD.CurveGrade] v11 relaxed-exit loaded");
 
 const HIST_SOURCES = [
   { value: "input", label: "直方图:输入", title: "处理前的输入图直方图" },
@@ -48,6 +48,7 @@ function initNode(node) {
     curves: CURVES,
     title: "曲线调色",
     independent: true,
+    legendDotsOnly: true,
     histogramSources: HIST_SOURCES,
     histogramSource: histSource,
     linkEnabled: linkOn,
