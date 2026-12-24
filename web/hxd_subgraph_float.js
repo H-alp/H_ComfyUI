@@ -142,7 +142,12 @@ function withClassic(fn, c) {
       lg.leftMouseClickBehavior = prevBehavior;
       lg.release_link_on_empty_shows_menu = prevReleaseMenu;
     }
-    if (Ctor) Ctor.active_canvas = prevActive;
+    // 若切入浮窗前 active_canvas 已指向失效画布（如图被 detach 后 graph=null），
+    // 还原时交还主画布；否则官方 LGraphCanvas.onMenuAdd 读空 graph 会直接 return。
+    if (Ctor) {
+      const validPrev = prevActive && (typeof prevActive !== "object" || prevActive.graph);
+      Ctor.active_canvas = validPrev ? prevActive : (globalThis.app?.canvas || prevActive);
+    }
     globalThis.__hxdActiveFloatCanvas = prevFloatCtx;
   }
 }
@@ -1065,6 +1070,13 @@ function closeFloat() {
   const s = _state;
   _state = null;
   if (globalThis.__hxdBackdropFloatCanvas === s.floatCanvas) delete globalThis.__hxdBackdropFloatCanvas;
+  try {
+    const Ctor = app.canvas?.constructor;
+    if (Ctor && (Ctor.active_canvas === s.floatCanvas || !Ctor.active_canvas?.graph)) {
+      Ctor.active_canvas = app.canvas;
+    }
+    if (globalThis.__hxdActiveFloatCanvas === s.floatCanvas) delete globalThis.__hxdActiveFloatCanvas;
+  } catch (_e) {}
   try { _searchRestore?.(); } catch (_e) {}
   try { if (s.followRaf) cancelAnimationFrame(s.followRaf); } catch (_e) {}
   try { s.resizeObserver?.disconnect(); } catch (_e) {}
