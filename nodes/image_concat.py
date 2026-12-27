@@ -27,7 +27,8 @@ from comfy.utils import ProgressBar
 from .any_exists import ANY
 from .any_switch import FlexibleOptionalInputType
 from .helpers.image_label import (
-    append_label_canvas, label_height_for, overlay_label, paint_label_bar, render_label,
+    LABEL_ALIGNS, LABEL_BG_COLORS, append_label_canvas, label_height_for,
+    overlay_label, paint_label_bar, render_label,
 )
 
 CAT_COMPOSITE = "⚙️ HXD/🎬 Composite"
@@ -47,7 +48,8 @@ class ConcatMultiOptional(dict):
 
 
 def concatenate(image1, image2, direction, match_image_size, first_image_shape=None,
-                label1="", label2="", show_label=False, expand_canvas=False):
+                label1="", label2="", show_label=False, expand_canvas=False,
+                label_align="左对齐", bg_color="黑色"):
     """ImageConcanate.concatenate 的等价实现（逻辑逐项保留）。
 
     IMAGE 为 BHWC、MASK 为 BHW；输出类型跟随 image1，image2 先转换成同类型，
@@ -125,9 +127,9 @@ def concatenate(image1, image2, direction, match_image_size, first_image_shape=N
         write(body1[:bs1], image1, C1)
         write(body1[bs1:], image1[-1:].expand(B - bs1, -1, -1, -1), C1)
     if lh1:
-        paint_label_bar(slot1[:, H1:, :, :], label1)
+        paint_label_bar(slot1[:, H1:, :, :], label1, align=label_align, bg_color=bg_color)
     else:
-        overlay_label(body1, label1, show_label)
+        overlay_label(body1, label1, show_label, align=label_align, bg_color=bg_color)
     del slot1, body1
 
     slot2 = output[:, i2_y:i2_y + E2, i2_x:i2_x + W2, :]
@@ -149,9 +151,9 @@ def concatenate(image1, image2, direction, match_image_size, first_image_shape=N
             write(body2[:bs2], image2, C2)
             write(body2[bs2:], image2[-1:].expand(B - bs2, -1, -1, -1), C2)
     if lh2:
-        paint_label_bar(slot2[:, H2:, :, :], label2)
+        paint_label_bar(slot2[:, H2:, :, :], label2, align=label_align, bg_color=bg_color)
     else:
-        overlay_label(body2, label2, show_label)
+        overlay_label(body2, label2, show_label, align=label_align, bg_color=bg_color)
     del slot2, body2
 
     if output_is_mask:
@@ -168,9 +170,10 @@ class ImageConcatHXD:
         "（图像转遮罩取 RGB 均值，遮罩转图像复制通道）。match_image_size=True 时按"
         "image2 原始宽高比缩放到 image1 的共享边长；False 时保持原尺寸，共享轴较短的"
         "图像居中补零，不会报错。\n"
-        "text1 / text2 可手填或接入提示词，在各自图像底部叠加黑底白字标签用于对比；"
-        "show_label 控制标签总开关，文本为空时不画黑条。expand_canvas 打开后改为在每张图"
-        "底部扩展黑条写标签（原图完整保留、输出高度增加）；关闭时覆盖底部像素、输出尺寸不变。"
+        "text1 / text2 可手填或接入提示词，在各自图像底部叠加文字标签用于对比；"
+        "label_align 可选左对齐/居中/右对齐，bg_color 可选黑/白底色（黑底白字、白底自动黑字）。"
+        "show_label 控制标签总开关，文本为空时不画标签条。expand_canvas 打开后改为在每张图"
+        "底部扩展标签条（原图完整保留、输出高度增加）；关闭时覆盖底部像素、输出尺寸不变。"
     )
     CATEGORY = CAT_COMPOSITE
     RETURN_TYPES = (ANY,)
@@ -186,22 +189,27 @@ class ImageConcatHXD:
                 "direction": (DIRECTIONS, {"default": "right"}),
                 "match_image_size": ("BOOLEAN", {"default": True}),
                 "text1": ("STRING", {"default": "", "multiline": False,
-                                    "tooltip": "image1 底部黑底白字标签，可手填或接入提示词"}),
+                                    "tooltip": "image1 底部文字标签，可手填或接入提示词"}),
                 "text2": ("STRING", {"default": "", "multiline": False,
-                                    "tooltip": "image2 底部黑底白字标签，可手填或接入提示词"}),
+                                    "tooltip": "image2 底部文字标签，可手填或接入提示词"}),
                 "show_label": ("BOOLEAN", {"default": True,
-                                           "tooltip": "是否叠加黑色文字标签（不改变输出尺寸）"}),
+                                           "tooltip": "是否叠加文字标签（不改变输出尺寸）"}),
                 "expand_canvas": ("BOOLEAN", {"default": False,
-                                              "tooltip": "扩展画布：在每张图底部新增黑条写标签，不遮挡原图（输出高度增加）"}),
+                                              "tooltip": "扩展画布：在每张图底部新增标签条，不遮挡原图（输出高度增加）"}),
+                "label_align": (list(LABEL_ALIGNS), {"default": "左对齐",
+                                                     "tooltip": "标签文字对齐方式"}),
+                "bg_color": (list(LABEL_BG_COLORS), {"default": "黑色",
+                                                     "tooltip": "标签底色；白底自动黑字，黑底自动白字"}),
             },
         }
 
     def concat(self, image1, image2, direction, match_image_size,
-               text1="", text2="", show_label=True, expand_canvas=False):
+               text1="", text2="", show_label=True, expand_canvas=False,
+               label_align="左对齐", bg_color="黑色"):
         return (concatenate(
             image1, image2, direction, match_image_size,
             label1=text1, label2=text2, show_label=show_label,
-            expand_canvas=expand_canvas,
+            expand_canvas=expand_canvas, label_align=label_align, bg_color=bg_color,
         ),)
 
 
@@ -215,8 +223,9 @@ class ImageConcatMultiHXD:
         "相同类型。未连接的插槽按零张量参与拼接。direction 决定每次拼接方向，"
         "match_image_size 决定是否按 image_1 的共享边长缩放后续图像。\n"
         "每张图对应一个 text_N 字符串输入（可手填或接入提示词），在各自图像底部叠加"
-        "黑底白字标签用于对比；show_label 控制标签总开关。expand_canvas 打开后改为在每张图"
-        "底部扩展黑条写标签（原图完整保留、输出高度增加）；关闭时覆盖底部像素、输出尺寸不变。"
+        "文字标签用于对比；label_align 可选左对齐/居中/右对齐，bg_color 可选黑/白底色"
+        "（黑底白字、白底自动黑字）。show_label 控制标签总开关。expand_canvas 打开后改为"
+        "在每张图底部扩展标签条（原图完整保留、输出高度增加）；关闭时覆盖底部像素、输出尺寸不变。"
     )
     CATEGORY = CAT_COMPOSITE
     RETURN_TYPES = (ANY,)
@@ -232,13 +241,17 @@ class ImageConcatMultiHXD:
                 "direction": (DIRECTIONS, {"default": "right"}),
                 "match_image_size": ("BOOLEAN", {"default": False}),
                 "text_1": ("STRING", {"default": "", "multiline": False,
-                                     "tooltip": "image_1 底部黑底白字标签，可手填或接入提示词"}),
+                                     "tooltip": "image_1 底部文字标签，可手填或接入提示词"}),
                 "text_2": ("STRING", {"default": "", "multiline": False,
-                                     "tooltip": "image_2 底部黑底白字标签，可手填或接入提示词"}),
+                                     "tooltip": "image_2 底部文字标签，可手填或接入提示词"}),
                 "show_label": ("BOOLEAN", {"default": True,
-                                           "tooltip": "是否叠加黑色文字标签（不改变输出尺寸）"}),
+                                           "tooltip": "是否叠加文字标签（不改变输出尺寸）"}),
                 "expand_canvas": ("BOOLEAN", {"default": False,
-                                              "tooltip": "扩展画布：在每张图底部新增黑条写标签，不遮挡原图（输出高度增加）"}),
+                                              "tooltip": "扩展画布：在每张图底部新增标签条，不遮挡原图（输出高度增加）"}),
+                "label_align": (list(LABEL_ALIGNS), {"default": "左对齐",
+                                                     "tooltip": "标签文字对齐方式"}),
+                "bg_color": (list(LABEL_BG_COLORS), {"default": "黑色",
+                                                     "tooltip": "标签底色；白底自动黑字，黑底自动白字"}),
             },
             # V1 没有 V3 的 accept_all_inputs；用容器让前端动态添加的 image_3..N
             # 与 text_3..N 也能通过 prompt 校验并进入 kwargs。
@@ -247,7 +260,7 @@ class ImageConcatMultiHXD:
 
     def concat_multi(self, inputcount, image_1, direction, match_image_size,
                      image_2=None, text_1="", text_2="", show_label=True,
-                     expand_canvas=False, **kwargs):
+                     expand_canvas=False, label_align="左对齐", bg_color="黑色", **kwargs):
         kwargs["image_1"] = image_1
         if image_2 is not None:
             kwargs["image_2"] = image_2
@@ -257,10 +270,11 @@ class ImageConcatMultiHXD:
                 texts[key] = value
         # 基准图先单独处理标签，避免后续逐次拼接时重复覆盖已生成区域的标签。
         if expand_canvas:
-            image = append_label_canvas(image_1, text_1, show_label)
+            image = append_label_canvas(image_1, text_1, show_label,
+                                        align=label_align, bg_color=bg_color)
         else:
             image = image_1.clone() if show_label and text_1 and str(text_1).strip() else image_1
-            overlay_label(image, text_1, show_label)
+            overlay_label(image, text_1, show_label, align=label_align, bg_color=bg_color)
         first_image_shape = image_1.shape
         dtype = model_management.intermediate_dtype()
         device = model_management.intermediate_device()
@@ -275,6 +289,8 @@ class ImageConcatMultiHXD:
                 label2=texts.get(f"text_{c + 1}", ""),
                 show_label=show_label,
                 expand_canvas=expand_canvas,
+                label_align=label_align,
+                bg_color=bg_color,
             )
         return (image,)
 

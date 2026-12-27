@@ -16,7 +16,7 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import {
   resolvePanelSource, watchPanelSource, scheduleRefresh, runWorkflowOnce,
-} from "./hxd_shared/panel_source.mjs?v=20261224c";
+} from "./hxd_shared/panel_source.mjs?v=20261227a";
 
 const NODE_TYPE = "OutpaintCanvas";
 const W = "hxd_outpaint_canvas";
@@ -820,7 +820,15 @@ function createPreview(node) {
       img.onload = () => {
         finish();
         if (!state.disposed && requestId === state.imageRequest) {
-          state.image = img; state.sourceAnchor = null; state.fixedOutput = null; state.pan = {}; state.zoom = 1; enforce();
+          // 同尺寸刷新保留当前缩放/平移与锚点：仅首次载入或尺寸变化才复位视图。
+          const sameSize = !!state.image
+            && state.image.naturalWidth === img.naturalWidth
+            && state.image.naturalHeight === img.naturalHeight;
+          state.image = img;
+          if (!sameSize) {
+            state.sourceAnchor = null; state.fixedOutput = null; state.pan = {}; state.zoom = 1;
+          }
+          enforce();
           scheduleDisplayRefresh();
         }
         resolve();

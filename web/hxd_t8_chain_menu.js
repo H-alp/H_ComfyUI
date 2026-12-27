@@ -23,6 +23,10 @@ export const TRIGGER_TO_PRESET = {
 // 后端探测结果：null=未知（未查到，按最保守处理）。
 export const backendStatus = { sage: null, kitchen: null };
 
+// 同一触发器可能被 ComfyUI 在创建与加入图两个阶段各触发一次 onNodeCreated，
+// 用 WeakSet 保证每个触发器只展开一次链；钩子本身也按档位做幂等登记。
+const BUILT_TRIGGERS = new WeakSet();
+
 export const T8_PRESETS = {
   conservative: {
     label: "保守组合（推荐，画质最接近）",
@@ -73,15 +77,33 @@ export function attentionFallbackNode() {
 }
 
 /* 纯函数：解析建链锚点（=鼠标在画布上的位置）。
-   ComfyUI 新版在 onNodeCreated 之后才把 node.pos 设为 graph_mouse，
-   同步读触发器 pos 往往还是默认 [0,0]；graph_mouse 才是官方添加节点定位用的坐标。
-   优先取已设置的触发器 pos，否则取 graph_mouse，再否则 [0,0]。 */
+   触发器 pos 由官方按搜索框弹窗位置落点（含弹窗偏移），并非鼠标点；
+   画布 graph_mouse 才是当前鼠标的图坐标，故优先取它，缺失时再回退触发器 pos。 */
 export function resolveAnchorPos(trigger, canvas) {
   const usable = (p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) && (p[0] !== 0 || p[1] !== 0);
-  const tp = trigger?.pos, gm = canvas?.graph_mouse;
-  if (usable(tp)) return [...tp];
+  const gm = canvas?.graph_mouse, tp = trigger?.pos;
   if (usable(gm)) return [...gm];
+  if (usable(tp)) return [...tp];
   return [0, 0];
+}
+
+/* 纯函数：解析建链目标图。
+   子图浮窗用第二个 LGraphCanvas 直接编辑子图，此时 app.canvas 仍是主画布；
+   浮窗打开期间（__hxdBackdropFloatCanvas 常驻）若无明确归属主画布，一律归浮窗子图，
+   避免「onNodeCreated 时 trigger.graph 尚未赋值 / activeSubgraph 已还原」的时序竞争。 */
+export function resolveTargetGraph(trigger) {
+  const floatCanvas = globalThis.__hxdActiveFloatCanvas || globalThis.__hxdBackdropFloatCanvas;
+  if (floatCanvas?.graph && (!trigger?.graph || trigger.graph === floatCanvas.graph)) {
+    return floatCanvas.graph;
+  }
+  if (trigger?.graph) return trigger.graph;
+  try {
+    const pinia = globalThis.document?.querySelector?.("#vue-app")
+      ?.__vue_app__?.config?.globalProperties?.$pinia;
+    const activeSub = pinia?._s?.get?.("workflow")?.activeSubgraph;
+    if (activeSub && activeSub !== app.graph) return activeSub;
+  } catch (_e) {}
+  return app.canvas?.graph || app.graph;
 }
 
 /* 纯函数：为下一个节点找不重叠的位置。从传入坐标起，若与 graph 已有节点矩形
@@ -151,27 +173,28 @@ export function makeChainBackdrop(nodes, presetKey, backendChoice, sageAvailable
   };
 }
 
-/* 纯函数：背板若罩住其他节点，返回整条链应整体下移的距离（避让）。
-   只把链节点和 ignore（触发器）排除，其余已有节点都算障碍。 */
+/* 纯函数：链节点若压住其他节点，返回整条链应整体下移的最小距离（避让）。
+   按链节点矩形而非背板文字区计算，避免背板高度把链一次推离鼠标落点很远。 */
 export function backdropAvoidOffset(graph, backdrop, chainNodes, ignore = null) {
-  if (!backdrop || !graph) return 0;
+  if (!backdrop || !graph || !Array.isArray(chainNodes) || !chainNodes.length) return 0;
   const GAP = 24;
-  const inChain = new Set(chainNodes || []);
+  const inChain = new Set(chainNodes);
   const rect = (n) => ({
     x: n.pos?.[0] ?? 0, y: n.pos?.[1] ?? 0,
     w: n.size?.[0] ?? 260, h: n.size?.[1] ?? 120,
   });
   const others = (graph.nodes || []).filter((n) => n && !inChain.has(n) && n !== ignore).map(rect);
-  if (!others.length) return 0; // 无其他节点：原位即可，不必下移
-  const overlap = (a, b) => a.x < b.x + b.w + GAP && a.x + a.w + GAP > b.x
-    && a.y < b.y + b.h + GAP && a.y + a.h + GAP > b.y;
-  const base = { x: backdrop.x, y: backdrop.y, w: backdrop.w, h: backdrop.h };
-  const step = base.h + GAP;
-  for (let i = 1; i <= 12; i++) {
-    const probe = { ...base, y: base.y + i * step };
-    if (!others.some((o) => overlap(probe, o))) return i * step;
+  if (!others.length) return 0;
+  const hitX = (a, b) => a.x < b.x + b.w + GAP && a.x + a.w + GAP > b.x;
+  let dy = 0;
+  for (const cr of chainNodes.map(rect)) {
+    for (const o of others) {
+      if (!hitX(cr, o)) continue;
+      const need = o.y + o.h + GAP - cr.y;
+      if (need > dy && cr.y + dy < o.y + o.h + GAP) dy = need;
+    }
   }
-  return 12 * step;
+  return dy > 0 ? Math.ceil(dy / 10) * 10 : 0;
 }
 
 /* 建链：以 anchor 落点为起始，依次串 preset.nodes（或注意力替代链），
@@ -265,26 +288,39 @@ app.registerExtension({
   name: "HXD.T8ChainMenu",
   async beforeRegisterNodeDef(nodeType, nodeData) {
     const presetKey = TRIGGER_TO_PRESET[nodeData?.name];
-    if (!presetKey) return;
+    if (!presetKey || nodeType.prototype?._hxdT8ChainPreset === presetKey) return;
 
     const originalCreated = nodeType.prototype.onNodeCreated;
+    nodeType.prototype._hxdT8ChainPreset = presetKey;
     nodeType.prototype.onNodeCreated = function () {
       const r = originalCreated?.apply(this, arguments);
       const trigger = this;
-      // 关键：在 onNodeCreated 同步这一瞬锁定创建位置快照。
+      if (BUILT_TRIGGERS.has(trigger)) return r;
+      BUILT_TRIGGERS.add(trigger);
+      // 关键：在 onNodeCreated 同步这一瞬锁定创建位置快照与所属图。
       // 不能等到 setTimeout 里再读 graph_mouse——那一拍内鼠标可能被挪动，graph_mouse 已变成新位置，
       // 链就会建到"挪动后"的地方。此刻 trigger.pos 可能还没被 ComfyUI 设置，故回退到 graph_mouse。
-      const anchor = resolveAnchorPos(trigger, app.canvas);
+      // 目标图按节点归属 / 浮窗作用域解析：浮窗的 app.canvas 仍是主画布，
+      // 不能拿 app.canvas.graph 覆盖已经归属子图的 trigger.graph。
+      const targetGraph = resolveTargetGraph(trigger);
+      const floatCanvas = globalThis.__hxdActiveFloatCanvas || globalThis.__hxdBackdropFloatCanvas;
+      const anchorCanvas = floatCanvas?.graph === targetGraph ? floatCanvas : app.canvas;
+      const anchor = resolveAnchorPos(trigger, anchorCanvas);
       setTimeout(() => {
         try {
           const avail = backendStatus.sage === true;
-          const res = buildT8Chain(app.graph, presetKey, anchor, avail, trigger);
-          console.info("[HXD.T8ChainMenu] 建链", presetKey, "锚点(创建时)", anchor, res ? `${res.nodes.length} 节点` : "失败");
+          const res = buildT8Chain(targetGraph, presetKey, anchor, avail, trigger);
+          console.info("[HXD.T8ChainMenu] 建链", presetKey,
+            "目标图", targetGraph === app.graph ? "主画布" : "子图/浮窗",
+            "锚点(创建时)", anchor, res ? `${res.nodes.length} 节点` : "失败");
         } catch (err) {
           console.error("[HXD.T8ChainMenu] 建链失败", err);
         } finally {
-          try { app.graph?.remove?.(trigger); } catch (_) {}
+          try { targetGraph?.remove?.(trigger); } catch (_) {}
+          targetGraph?.setDirtyCanvas?.(true, true);
           app.canvas?.setDirty?.(true, true);
+          const floatCanvas = globalThis.__hxdBackdropFloatCanvas;
+          if (floatCanvas?.graph === targetGraph) floatCanvas.setDirty?.(true, true);
         }
       }, 0);
       return r;

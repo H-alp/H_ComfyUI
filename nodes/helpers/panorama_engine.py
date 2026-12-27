@@ -366,6 +366,75 @@ def union_canvas(sizes, homos, max_side=8192, margin=2, return_info=False):
                     [np.asarray(H, dtype=np.float64) for H in homos], "exception")
 
 
+def anchor_canvas(sizes, homos, ref_index=0, max_side=8192, return_info=False):
+    """参考帧锚定画布：参考帧原地不动，其余图对齐到参考帧坐标。
+
+    sizes 为 [(h,w)..]，homos 为各自 img->ref 的 3x3（src->dst），ref_index 为
+    参考帧下标（0-based）。与 union_canvas 的差别是不做整体平移：参考帧的
+    homography 原样返回（通常为单位矩阵），画布原点固定为参考帧左上角 (0,0)，
+    尺寸取「参考帧原尺寸」与「所有图 warp 后四角坐标正向最大值」的较大者，
+    即只向右下扩展。落在参考帧坐标负半轴的部分会被裁剪，info["clipped"]
+    记录裁剪量（left/top 像素），供诊断写明。
+
+    退化/非法/超大（超过 max_side 或角点非有限）时回退：画布取参考帧尺寸、
+    homography 原样不动，绝不抛异常。return_info=True 返回 (Hc, Wc, hs, info)。
+    """
+    info = {"bbox": None, "fallback": False, "reason": None, "max_side": int(max_side),
+            "anchor_frame": int(ref_index) + 1, "clipped": {"left": 0, "top": 0}}
+    hs = [np.asarray(H, dtype=np.float64) for H in homos]
+
+    def done(h, w, hs_out, reason=None):
+        if reason is not None:
+            info["fallback"] = True
+            info["reason"] = reason
+        if return_info:
+            return int(h), int(w), hs_out, info
+        return int(h), int(w), hs_out
+
+    try:
+        n = len(sizes)
+        if n == 0 or len(homos) != n:
+            return done(1, 1, [np.eye(3, dtype=np.float64)], "empty")
+        ri = max(0, min(int(ref_index), n - 1))
+        hr, wr = int(sizes[ri][0]), int(sizes[ri][1])
+        xs, ys = [], []
+        for (h, w), H in zip(sizes, homos):
+            M = np.asarray(H, dtype=np.float64)
+            if M.shape != (3, 3) or not np.isfinite(M).all():
+                M = np.eye(3, dtype=np.float64)
+            corners = np.array([[0.0, 0.0], [float(w), 0.0],
+                                [float(w), float(h)], [0.0, float(h)]])
+            pts = np.column_stack([corners, np.ones(4)]) @ M.T
+            z = pts[:, 2:3]
+            z = np.where(np.abs(z) < 1e-12, np.where(z < 0, -1e-12, 1e-12), z)
+            pts = pts[:, :2] / z
+            xs.append(pts[:, 0])
+            ys.append(pts[:, 1])
+        allx = np.concatenate(xs)
+        ally = np.concatenate(ys)
+        if not (np.isfinite(allx).all() and np.isfinite(ally).all()):
+            return done(hr, wr, hs, "nonfinite")
+        # 以参考帧原点 (0,0) 为准：只向正方向扩展，参考帧自身尺寸兜底。
+        x1 = max(int(wr), int(np.ceil(allx.max() - 1e-6)))
+        y1 = max(int(hr), int(np.ceil(ally.max() - 1e-6)))
+        wc, hc = max(1, x1), max(1, y1)
+        info["clipped"] = {
+            "left": max(0, int(np.ceil(-allx.min() - 1e-6))),
+            "top": max(0, int(np.ceil(-ally.min() - 1e-6))),
+        }
+        info["bbox"] = {"x0": 0, "y0": 0, "x1": int(wc), "y1": int(hc),
+                        "width": int(wc), "height": int(hc)}
+        if hc > max_side or wc > max_side:
+            return done(hr, wr, hs, "oversize")
+        return done(hc, wc, hs)
+    except Exception:
+        try:
+            hr, wr = int(sizes[0][0]), int(sizes[0][1])
+        except Exception:
+            hr, wr = 1, 1
+        return done(hr, wr, hs, "exception")
+
+
 # ---------------------------------------------------------------------------
 # 光流自动取点 + TPS 薄板样条变形（非刚性对齐）
 # ---------------------------------------------------------------------------
@@ -1156,8 +1225,8 @@ def solve_graph(edges, n, reference=1, global_refine=True,
 def diagnose_edge_outliers(src_pts, dst_pts, reproj_tol=10.0, drop_ratio=4.0):
     """单条边的坏点诊断：返回真正拖累拟合的点（0-based index），可能 0/1 个。
 
-    实测质疑"按像素比对，删一个冒下一个"成立——旧的"留一共识最小"判据
-    有数学缺陷：DLT 最小二乘下去掉任一点都会让其余点共识变小，纯噪声边也会
+    "按像素比对、删一个冒下一个"的判据有数学缺陷：DLT 最小二乘下去掉任一点
+    都会让其余点共识变小，纯噪声边也会
     被挑出一个标红，形成"删除→换下一个"的无限循环。
 
     判据：
@@ -1294,12 +1363,12 @@ def diagnose_graph_edges(edges, homos, sizes, n, scale_tol=2.0, reproj_tol=10.0)
                 reason = "scale_distortion"
 
             # 坏点诊断（新判据）：整条边全局误差超阈值，且剔除该点后误差骤降
-            # drop_ratio 倍到噪声级才标——纯噪声边不会误标（用户"删一个冒一个"回归）。
+            # drop_ratio 倍到噪声级才标，避免误标纯噪声边。
             # 可能返回多个真坏点，全部列出。
             for sus in diagnose_edge_outliers(src, dst, reproj_tol):
                 best_i = sus["index"]
                 # index 保留 0-based 供程序定位；display_no 用 1-based，与画板列表
-                # 显示的序号一致（用户看到"第 5 对"，不再疑惑"怎么没有第 0 对"）。
+                # 序号从 1 开始，与界面显示一致。
                 result["suspect_points"].append({
                     "edge": "%d-%d" % (a, b), "index": best_i,
                     "display_no": best_i + 1,

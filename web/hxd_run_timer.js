@@ -411,7 +411,7 @@ let _runLive = false;
 let _queueHooked = false; // 诊断：queuePrompt 是否成功挂钩（app/api 任一层）
 const MIN_RUN_MS = 200;   // executing node:null 早于此时长到达视为空转，忽略（防止刚起表被清）
 // 兜底停表：execution_start / execution_success 后端 broadcast=False，只发给提交者。
-// 任务若由别处提交（桌面版 App 内部 / 别的 client / API）或页面刷新导致 WS 重连，
+// 任务若由别处提交（其他客户端 / API）或页面刷新导致 WS 重连，
 // 本 client 起表后收不到成功事件 → 时钟永久 running。/queue 是主动拉取、不依赖事件
 // 送达，用它兜底：计时期间每 2 秒查一次，起表 3 秒宽限期后队列持续为空就停表。
 const QUEUE_POLL_MS = 2000;
@@ -611,7 +611,7 @@ function installRunListeners() {
     if (nodeId == null) {
       // 执行循环发来的 node:null 有两种：① 刚起表时的“清空当前节点”信号（紧接着
       // execution_start 到达），② 整图真正结束。①会把刚起的表误判成结束 → 点变橙、
-      // 数字冻结，但 execution_success 仍写终值（正是用户看到的现象）。用最小运行时长
+      // 数字冻结，但 execution_success 仍写终值。用最小运行时长
       // 过滤掉①；真正的结束由 execution_success/error/interrupted 负责，不受影响。
       if (_runLive && _runStart != null && performance.now() - _runStart >= MIN_RUN_MS) finishAll(true);
     } else {

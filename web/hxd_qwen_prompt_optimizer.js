@@ -48,7 +48,9 @@ function applyEngineVisibility(node) {
     if (!isNewQwenNode(node)) return;
     const clipSlot = node.inputs?.find((input) => input.name === CLIP_INPUT);
     const engineSlot = node.inputs?.find((input) => input.name === ENGINE_INPUT);
-    const hidden = hxdQwenEngineHidden(connected(clipSlot), connected(engineSlot));
+    const clipConnected = connected(clipSlot);
+    const engineConnected = connected(engineSlot);
+    const hidden = hxdQwenEngineHidden(clipConnected, engineConnected);
     let changed = false;
     for (const widget of node.widgets || []) {
         if (!Object.prototype.hasOwnProperty.call(hidden, widget.name)) continue;
@@ -61,6 +63,21 @@ function applyEngineVisibility(node) {
         node._widgetSlotsDirty = true;
         node.setDirtyCanvas?.(true, true);
     }
+    // CLIP / 共享引擎接入即完全退出内置 LLM：不检查、不显示 llama-cpp 安装按钮。
+    syncLlamaDependencyButton(node, Boolean(clipConnected) || Boolean(engineConnected));
+}
+
+function syncLlamaDependencyButton(node, hidden) {
+    const widget = node._hxdLlamaInstallWidget;
+    if (widget) {
+        if (widget.hidden !== hidden) {
+            widget.hidden = hidden;
+            node._widgetSlotsDirty = true;
+            node.setDirtyCanvas?.(true, true);
+        }
+        return;
+    }
+    if (!hidden) installLlamaDependencyButton(node);
 }
 const isHxdQwenNode = (node) => Boolean(node && (NODE_NAMES.has(node.comfyClass) || NODE_NAMES.has(node.type)));
 const isNewQwenNode = (node) => Boolean(node && (node.comfyClass === "H_QwenPromptOptimizer" || node.type === "H_QwenPromptOptimizer"));
@@ -255,6 +272,8 @@ async function installLlamaDependencyButton(node) {
     widget.serialize = false;
     widget.options = { ...(widget.options || {}), serialize: false };
     node._hxdLlamaInstallWidget = widget;
+    // 异步检查期间若已接上 CLIP / 共享引擎，创建后立即按当前连线状态再同步一次。
+    applyEngineVisibility(node);
     requestAnimationFrame(() => applyPromptLayout(node, true));
 }
 
@@ -454,7 +473,6 @@ app.registerExtension({
         nodeType.prototype.onNodeCreated = function () {
             originalCreated?.apply(this, arguments);
             applyModelLabels(this);
-            installLlamaDependencyButton(this);
             this._hxdQwenSyncQueued = false;
             this._hxdQwenScheduleSync = () => {
                 if (this._hxdQwenSyncQueued) return;

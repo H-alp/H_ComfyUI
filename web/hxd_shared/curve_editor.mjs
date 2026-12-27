@@ -509,7 +509,7 @@ export function linkRemove(curves, activeIdx, idx) {
 }
 
 /**
- * 达芬奇式通道链接：master(Y) 的编辑单向同步到 R/G/B（截图里的 🔗 Y R G B）。
+ * 达芬奇式通道链接：master(Y) 的编辑单向同步到 R/G/B（🔗 Y R G B）。
  * 只在「链接开启 + 当前编辑 master + 四条独立调色曲线」时生效；
  * 单色通道之间仍互不联动，保留单独微调的能力。
  * 解决 master 白点左移后单色通道白点还在原位、三路映射不对齐的问题。

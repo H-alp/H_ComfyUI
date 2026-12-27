@@ -5,8 +5,8 @@
 原作 Copyright (c) 2025 Sumit Chatterjee，许可证全文见
 licenses/nuke-nodes-comfyui-LICENSE.txt。相对上游的改动：
   1. 注册名 H_Merge / 菜单 ⚙️ HXD/🎬 Composite；
-  2. 不做 A->B 拉伸：前景按 B 的 format 画布左上角对齐贴入（Nuke 语义），
-     这样 H_Transform 的位移不会被插值拉伸；尺寸不一致时居中对齐；
+  2. 不做 A->B 拉伸：输出画布恒由 B（背景）决定，A 只作为前景居中贴入 B，
+     不缩放、不撑大画布，超出 B 的部分裁掉；这样 H_Transform 的位移不会被插值拉伸；
   3. 经 panel_ui 回传 A/B 的固定名源图供前端画板叠加预览；
   4. v0.8.5：画板收进「高级 ▾」默认隐藏；operation 补齐 Nuke 的
      from / conjoint-over / disjoint-over / geometric；
@@ -95,7 +95,7 @@ def _fit_foreground(a, bh, bw):
     """把 A 放进目标画布 (bh,bw)：同尺寸直接用；不同尺寸居中贴入，空白 alpha=0。
 
     只做整数像素居中平移 + 补边/裁剪，**不做缩放**（不拉伸 A）。
-    A 比画布大时被裁的多余部分由调用方通过画幅规则避免（见 merge 的 use_a）。
+    A 比画布大时超出 B 的部分直接裁掉，画布尺寸始终以 B 为准。
     """
     if a.shape[1:3] == (bh, bw):
         return a
@@ -120,12 +120,11 @@ def _rgba_rgba(t):
 
 
 def _decide_canvas(ah, aw, bh, bw):
-    """输出画幅规则：A 任一维大于 B -> 整张用 A 画幅；否则用 B（旧行为，零回归）。
+    """输出画幅恒以 B（背景）为基础：A 只是前景，不撑大画布。
 
-    返回 (oh, ow, use_a)。逐位整数比较，不做面积/比例判断。
+    返回 (oh, ow, use_a)，其中 use_a 恒为 False（保留字段兼容前端 meta）。
     """
-    use_a = (aw > bw) or (ah > bh)
-    return (ah, aw, True) if use_a else (bh, bw, False)
+    return (bh, bw, False)
 
 
 def _blend(a_rgb, b_rgb, a_alpha, b_alpha, operation):
@@ -226,8 +225,8 @@ def _blend(a_rgb, b_rgb, a_alpha, b_alpha, operation):
 
 class HMerge:
     DESCRIPTION = (
-        "Nuke 风格合成：A（前景，接 H_Transform）over B（背景）。"
-        "A 按 B 的 format 画布居中贴入，不做拉伸，H_Transform 的位移语义得以保留。"
+        "Nuke 风格合成：A（前景，接 H_Transform / H_Text）over B（背景）。"
+        "输出画布恒以 B 为基础，A 按 B 的 format 居中贴入，不做拉伸也不撑大画布，超出部分裁掉。"
         "节点内嵌画板显示 A/B 叠加，收在「高级 ▾」中默认隐藏，点开后可在前景上拖动手柄修改上游 H_Transform 的平移与缩放。"
         "输出保留浮点范围（from/minus 可出负值、plus 可超 1），不在节点内 clamp；保存/显示端自行 clip。"
     )
@@ -263,11 +262,9 @@ class HMerge:
         bh, bw = b.shape[1], b.shape[2]
         ah, aw = a.shape[1], a.shape[2]
         oh, ow, use_a = _decide_canvas(ah, aw, bh, bw)
-        # A 画幅：A 本身就是 oh×ow（H_Transform 输出恒为 format 尺寸），原生铺满不缩放；
-        #   B 居中贴入并补透明边（RGB 的 B 也补 alpha，保证留空是真透明而非黑边）。
-        # B 画幅（旧行为）：A 居中贴入 B，尺寸不一致时裁剪/补边，逐位不变。
+        # 画布恒以 B 为准：A 居中贴入 B，不缩放、不撑大画幅，超出部分裁掉。
         a = _fit_foreground(a, oh, ow)
-        b = _fit_foreground(_rgba_rgba(b) if use_a else b, oh, ow)
+        b = _fit_foreground(b, oh, ow)
         a_rgb, a_alpha = _rgba(a)
         b_rgb, b_alpha = _rgba(b)
         result_rgb, result_alpha = _blend(a_rgb, b_rgb, a_alpha, b_alpha, operation)

@@ -8,7 +8,7 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import {
   resolvePanelSource, watchPanelSource, scheduleRefresh, runWorkflowOnce,
-} from "./hxd_shared/panel_source.mjs?v=20261224c";
+} from "./hxd_shared/panel_source.mjs?v=20261227a";
 import {
   CLASS, HIDDEN_INPUT, PROP, MAX_BOXES, MAX_DESC, MAX_TEXT, TYPES, DEFAULT_TYPE,
   colorOf, rgbaOf, inkOn, colorFor, rgbaFor, inkFor, parseColor, parseType,
@@ -79,7 +79,16 @@ function jsonToBoxes(text, opts = {}) {
     coordSpace = typeof data.bbox_coord_space === "string" ? data.bbox_coord_space.toLowerCase() : "";
     bboxFmt = typeof data.bbox_format === "string" ? data.bbox_format.toLowerCase() : "";
     const key = IMPORT_KEYS.find((k) => Array.isArray(data[k]));
-    if (key) data = data[key];
+    const cd = key === undefined && data.compositional_deconstruction
+      && typeof data.compositional_deconstruction === "object"
+      && !Array.isArray(data.compositional_deconstruction)
+      ? data.compositional_deconstruction : null;
+    if (cd) {
+      // Ideogram 4.6 text_to_image_v1 的框在 compositional_deconstruction.elements 内；
+      // 仅当既有白名单未命中时才解包，MOSS 等格式完全走原路径。
+      const cdKey = IMPORT_KEYS.find((k) => Array.isArray(cd[k]));
+      data = cdKey ? cd[cdKey] : cd;
+    } else if (key) data = data[key];
   }
   if (!Array.isArray(data)) return { boxes: [], warnings: ["未找到框数组（期望数组或 boxes/elements/layout 字段）"] };
   const centralized = coordSpace === "abs_centralized";
@@ -352,7 +361,7 @@ function createEditor(node) {
   // v0.7.6：导入 JSON 按钮暂时隐藏。
   // 根因：点导入时若画布尺寸不可信（width/height 接了上游且无执行回传），
   // ensureRealSize() → runWorkflowOnce() → app.queuePrompt({queueNodeIds: 下游所有输出节点})，
-  // 会把画板下游的反推/生图等重型节点一路跑到最后一个输出节点（用户实测）。
+  // 会把画板下游的反推/生图等重型节点一路跑到最后一个输出节点。
   // 当前 partial execution 语义下无法"只取尺寸不跑下游"，故先隐藏；已有"接入 layout json 自动添加"路径可用。
   // 恢复方式：把下面改成 false（按钮创建/接线/弹层函数全部保留，随时可恢复）。
   const HIDE_IMPORT_BTN = true;
@@ -428,6 +437,23 @@ function createEditor(node) {
     canvasW: 0, canvasH: 0,  // 后端 executed 回传的执行时画布尺寸（= width/height 入参，接上游时为真实值）
   };
   node[W] = state;
+  // 输出口旁显示执行时真实画布宽高；只改 label 不改 name/type，连线与序列化零影响。
+  // notify=false 供 draw() 每帧兜底：仅 label 真变化时才标脏，避免自激重绘。
+  function syncPortLabels(notify = true) {
+    const saved = node.properties?.hxdCanvasSize;
+    const w = state.canvasW > 0 ? state.canvasW : (Number(saved?.w) || 0);
+    const h = state.canvasH > 0 ? state.canvasH : (Number(saved?.h) || 0);
+    const outs = node.outputs || [];
+    const wOut = outs.find((o) => o.name === "width");
+    const hOut = outs.find((o) => o.name === "height");
+    const wl = w > 0 ? `${w} width` : "";
+    const hl = h > 0 ? `${h} height` : "";
+    let changed = false;
+    if (wOut && wOut.label !== wl) { wOut.label = wl; changed = true; }
+    if (hOut && hOut.label !== hl) { hOut.label = hl; changed = true; }
+    if (changed && notify) node.setDirtyCanvas?.(true, true);
+  }
+  syncPortLabels();
   // 读回上次执行暂存的连线输入：框已随 workflow 序列化在画板里，故视为「已应用」不高亮，
   // 避免用户再点按钮重复追加。若之后清空了框，清空逻辑会把 appliedSig 清空并重新点亮按钮以便恢复。
   try {
@@ -767,7 +793,7 @@ function createEditor(node) {
     const mul = document.createElement("span"); mul.textContent = "×";
     const sizeSrc = document.createElement("span"); sizeSrc.className = "hxd-lb-import-size-src";
     // 尺寸来源优先级：本次执行回传 > node.properties 里上次执行存下的 > widget 残留值。
-    // widget 接了上游连线后显示的是默认 1024，用它还原中心化坐标必变形（用户已实测），
+    // widget 接了上游连线后显示的是默认 1024，用它还原中心化坐标必变形，
     // 故这种情况必须醒目标红，提示先运行或手填。
     const saved = node.properties?.hxdCanvasSize;
     const widgetW = Number(node.widgets?.find((w) => w.name === "width")?.value) || 1024;
@@ -901,13 +927,14 @@ function createEditor(node) {
       // 中心化坐标（MOSS 输出）按导入弹层里的「还原画布尺寸」还原——用户可见可改。
       // 默认取后端 executed 回传的执行时画布尺寸（width/height 真实入参，接上游连线也准），
       // 未执行才取 widget。绝不取背景图尺寸：背景只是画框参考图，与生成画布可完全不同
-      // （用户工作流实测：背景 316×632、生成画布 768×1536，用背景尺寸还原框会缩到中间且比例错）。
+      // （用背景尺寸还原框会缩到中间且比例错）。
       const imgW = Math.max(64, Math.min(16384, Number(wInput.value) || 1024));
       const imgH = Math.max(64, Math.min(16384, Number(hInput.value) || 1024));
       // 记住本次确认的画布尺寸（含用户手填的），下次导入优先用它。
       node.properties = node.properties || {};
       node.properties.hxdCanvasSize = { w: imgW, h: imgH };
       state.canvasW = imgW; state.canvasH = imgH;
+      syncPortLabels();
       const { boxes, warnings } = jsonToBoxes(raw, {
         max: MAX_BOXES - readState(node).boxes.length, imgW, imgH,
       });
@@ -1038,6 +1065,7 @@ function createEditor(node) {
       }
     }
     status.textContent = `${boxes.length}/${MAX_BOXES} 框 · ${state.img ? "实时背景" : "等待上游图像"}`;
+    syncPortLabels(false);
   }
   function fitCanvas() {
     canvas.width = Math.max(1, viewport.clientWidth); canvas.height = Math.max(1, viewport.clientHeight);
@@ -1084,12 +1112,12 @@ function createEditor(node) {
     const all = readState(node).boxes;
     let added = 0;
     // 后端 incoming box 已带完整 type/desc/text/color；normRect 只规范化几何（防反向框），
-    // 绝不能直接 push normRect(b)——那会把内容字段全抹掉变成空白框（实测 bug）。
+    // 绝不能直接 push normRect(b)——那会把内容字段全抹掉变成空白框。
     for (const b of inc) { if (all.length >= MAX_BOXES) break; all.push({ ...b, ...normRect(b) }); added++; }
     writeState(node, all);
     setSole(added ? all.length - 1 : state.sel);
     // 记住已应用签名 + 取消按钮高亮：同一批框不会因再点按钮重复写入。
-    // 清空框时会把 appliedSig 清空并重新点亮按钮，以便把同批框恢复回来（实测诉求）。
+    // 清空框时会把 appliedSig 清空并重新点亮按钮，以便把同批框恢复回来。
     state.appliedSig = state.incomingSig;
     applyBtn.classList.remove("ready");
     status.textContent = auto
@@ -1098,6 +1126,20 @@ function createEditor(node) {
     renderList(); markChanged();
     return added;
   }
+  // 官方 onExecuted 回调（与 hxd_image_compare 同路径）：即便全局 executed 事件漏收，
+  // 也能及时拿到本节点执行时的真实 width/height 入参并标注输出口。
+  const executed = node.onExecuted;
+  node.onExecuted = function (message) {
+    const result = executed?.apply(this, arguments);
+    const c = (message?.hxd_layout_canvas || [])[0];
+    if (c && Number(c.width) > 0 && Number(c.height) > 0) {
+      state.canvasW = Number(c.width); state.canvasH = Number(c.height);
+      node.properties = node.properties || {};
+      node.properties.hxdCanvasSize = { w: state.canvasW, h: state.canvasH };
+      syncPortLabels();
+    }
+    return result;
+  };
   // 被动接收本节点执行结果里的源图 ref；不 POST、不重跑上游、其它节点执行一概忽略。
   state.unwatchSource = watchPanelSource(node, (url) => {
     if (state.disposed) return;
@@ -1118,9 +1160,10 @@ function createEditor(node) {
       // 避免导入弹层退回 widget 残留的 1024 导致中心化坐标还原变形。
       node.properties = node.properties || {};
       node.properties.hxdCanvasSize = { w: state.canvasW, h: state.canvasH };
+      syncPortLabels();
     }
     // 上游连线输入：新签名自动写入画板。签名相同且画板已有框 → 已应用过，跳过（防重跑重复追加）；
-    // 签名相同但画板被清空 → 继续走自动应用，把同一批框恢复回来（用户实测诉求）。
+    // 签名相同但画板被清空 → 继续走自动应用，把同一批框恢复回来。
     if (state.disposed) return;
     if (!inc || !Array.isArray(inc.boxes)) return;
     const curCount = readState(node).boxes.length;
@@ -1370,7 +1413,7 @@ app.registerExtension({
   name: "HXD.LayoutBBox",
   async beforeRegisterNodeDef(nodeType, nodeData) {
     if (nodeData.name !== NODE_TYPE) return;
-    console.log("[HXD.LayoutBBox] v2 已加载（layout_json 运行后自动写入画板、按钮幂等不高亮防重复 + 导入弹层打开即自动取尺寸 + 拖拽排序 + 高度分割条 + 复制框 + Shift/Ctrl 多选/对齐到主框）；看到此行说明是新版，否则请关闭所有 ComfyUI 标签页后 Ctrl+F5 重开");
+    console.log("[HXD.LayoutBBox] v2 已加载");
     injectCSS();
     const created = nodeType.prototype.onNodeCreated;
     nodeType.prototype.onNodeCreated = function () {

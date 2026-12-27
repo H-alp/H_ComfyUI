@@ -1,10 +1,18 @@
 中文|[English](README_EN.md)
 # H_ComfyUI
 
-自用 ComfyUI 插件备份仓库，并把常用第三方节点收拢或改造到一起，避免安装大量插件。
+为提升 ComfyUI 的易用性的自用插件备份仓库，并把常用第三方节点收拢或改造到一起，避免安装大量插件。
 
 ## 版本
 
+### v1.8.1
+- 实时刷新：H_Saturation / H_BrightnessContrast / H_Levels 等调色节点，新增实时刷新按钮；全节点实时刷新改为跨节点互斥。
+- 新增 H_Layout Prompt (清洗/翻译/增强)：多格式布局提示词节点，与 H_MossImageLayoutPrompt 共用清洗 / 英文翻译 / 受控增强管线，不再绑定 MOSS；支持 MOSS-Image、Ideogram 4.6、FLUX 3 Klein Layout 三种目标格式输出，原文 text 字段逐字保留。
+- 新增 H_Text：Nuke Text 风格独立文字图层，Pillow 渲染未预乘 RGBA，支持中文字体枚举、换行、对齐、字距行距、描边与阴影；内置与 H_Transform 同名的 2D 变换，format_image 可直接合成到背景并支持多层串行叠加，画板可直接拖动文字位置、缩放与旋转。
+- 新增全屏精修窗口：H_Text、H_Merge、H_Image_Crop、H_Inpaint_Crop、H_Painter可通过精修按钮进入独立全屏精修界面，所见即所得（参数表单、可调分栏、实时刷新、Ctrl+左键恢复默认）；统一 Nuke 风格圆环十字操作器（移动 / 单轴缩放 / 45° 等比 / 旋转吸附 / Ctrl 移轴心），排版框与图层变换分离。
+- 新增手绘 roto 交互内核：锚点、切线柄、闭合、羽化与快捷键，配公共视图手势（中键 / 空格 / Alt 平移优先、指针锚点滚轮缩放），H_Painter 与 H_Inpaint_Crop 共用。![H_Painter精修](./assets/H_Painter.webp)
+- H_Painter新增克隆图像功能，按键盘ctrl偏移画笔克隆图像，按住shift左右拖动鼠标放大缩小画笔。
+- H_Qwen 共享引擎加载器 增加 llama-cpp 版本管理：检测新版并提示安装匹配 wheel，支持更新与回退（含本地离线 wheel 留档）。
 ### v1.7.20
 - 子图浮窗 ![子图浮窗](./assets/subgraph+.webp)
 - H_Backdrop折叠后再展开可预览覆盖大小 ![H_Backdrop](./assets/H_Backdrop.webp)
@@ -66,25 +74,27 @@ python.exe  -s -m pip install llama_cpp_python-0.4.3+cu130-cp313-cp313-win_amd64
 
 ### 🎬 合成（HXD/🎬 Composite）
 
-| 节点名              | 说明                                            |
-| ---------------- | --------------------------------------------- |
-| H_Image_Crop     | 按比例/像素裁剪图片，节点内嵌画板，接图即裁，切换尺寸模式实时更新最终尺寸       |
+| 节点名              | 说明                                             |
+| ---------------- | ---------------------------------------------- |
+| H_Image_Crop     | 按比例/像素裁剪图片，节点内嵌画板，接图即裁，切换尺寸模式实时更新最终尺寸          |
 | H_Inpaint_Crop   | 局部重绘裁剪，内嵌蒙版画板，根据画笔裁剪，裁剪可手动调整；Shift + 左右拖动调画笔大小 |
-| H_Inpaint_Stitch | 把重绘结果贴回原图，支持校色                                |
-| H_Image_Uncrop   | 按原始尺寸还原外补/裁剪图，同样支持校色                          |
-| 外扩画布（可视化）        | 外补画布可视化版，节点内随意扩图                              |
-| 外扩贴回             | 外补结果贴回原图                                      |
-| 预览帧拼图（网格）        | 把逐帧序列排成带步号的9宫格式大图，一次保存存全部拼图                   |
-| 图像拼接             | 图像拼接，IMAGE/MASK 皆可                            |
-| 多图拼接             | 多图拼接，按钮动态增减输入槽                                |
-| 按比例缩放图像 V2       | 按比例缩放，三种 fit、向上取整、输出原始尺寸                      |
-| 还原图像尺寸 V2        | 按原始尺寸还原                                       |
-| H_Merge          | Nuke 风格合成（A/B 通道运算 + 内嵌画板）                    |
-| H_Transform      | Nuke 风格二维变换（平移/缩放/旋转/过滤）                      |
-| H_CornerPin      | Nuke 风格四点透视变形，四角手柄挂 H_Merge 画板                |
-| H_Shuffle        | Nuke Shuffle 风格通道重映射（A/B 两路 RGBA 拷贝 + 常量 0/1） |
-| H_Premult        | 预乘/解预乘 Alpha                                  |
-| H_Mirror         | 镜像翻转                                          |
+| H_Inpaint_Stitch | 把重绘结果贴回原图，支持校色                                 |
+| H_Image_Uncrop   | 按原始尺寸还原外补/裁剪图，同样支持校色                           |
+| 外扩画布（可视化）        | 外补画布可视化版，节点内随意扩图                               |
+| 外扩贴回             | 外补结果贴回原图                                       |
+| 预览帧拼图（网格）        | 把逐帧序列排成带步号的9宫格式大图，一次保存存全部拼图                    |
+| 图像拼接             | 图像拼接，IMAGE/MASK 皆可                             |
+| 多图拼接             | 多图拼接，按钮动态增减输入槽                                 |
+| 按比例缩放图像 V2       | 按比例缩放，三种 fit、向上取整、输出原始尺寸                       |
+| 还原图像尺寸 V2        | 按原始尺寸还原                                        |
+| H_Merge          | Nuke 风格合成（A/B 通道运算 + 内嵌画板）                     |
+| H_Transform      | Nuke 风格二维变换（平移/缩放/旋转/过滤）                       |
+| H_CornerPin      | Nuke 风格四点透视变形，四角手柄挂 H_Merge 画板                 |
+| H_Shuffle        | Nuke Shuffle 风格通道重映射（A/B 两路 RGBA 拷贝 + 常量 0/1）  |
+| H_Premult        | 预乘/解预乘 Alpha                                   |
+| H_Mirror         | 镜像翻转                                           |
+| H_Text           | Nuke 风格的文本节点                                   |
+
 
 ### 🖼️ 图像（HXD/🖼️ Image）
 
@@ -95,7 +105,8 @@ python.exe  -s -m pip install llama_cpp_python-0.4.3+cu130-cp313-cp313-win_amd64
 | 图像序列插入/删除帧          | 在图像组里插入或删除帧                                                                                                       |
 | 图片文件夹计数             | 统计文件夹图片张数                                                                                                         |
 | 图像对比                | A/B 两图叠加，鼠标推拉滑杆对比；A/B 输出口原样透传，可继续接下游                                                                              |
-| H_Painter           | 节点内嵌标注画板，可画标记也可画蒙版；Shift + 左右拖动调画笔大小                                                                        |
+| H_Painter           | 节点内嵌标注画板，可画标记也可画蒙版；Shift + 左右拖动调画笔大小                                                                              |
+| H_Label             | 为图像下方添加文字标签节点                                                                                                     |
 
 ### 🎭 蒙版（HXD/🎭 Mask）
 
@@ -124,9 +135,8 @@ python.exe  -s -m pip install llama_cpp_python-0.4.3+cu130-cp313-cp313-win_amd64
 | H_HistogramAnalysis  | 直方图分析：RGB/亮度分箱统计，节点内嵌直方图与图表输出 |
 | H_WaveformAnalysis   | 波形图分析：RGB 三通道波形，节点内嵌画布与实时刷新 |
 | H_VectorscopeAnalysis | 矢量图分析：Rec.709 Cb/Cr 矢量示波器，节点内嵌画布与实时刷新 |
-
-调色锐化做后期
-![Post-processing_AdjustingSharpening](./assets/image04.png)
+生成后直接做后期
+![Post-processing_AdjustingSharpening](./workflows/Moss_inpaint_局部内绘.jpg)
 
 ### ✨ 滤镜（HXD/✨ Filter）
 
@@ -139,14 +149,15 @@ python.exe  -s -m pip install llama_cpp_python-0.4.3+cu130-cp313-cp313-win_amd64
 
 ### 📝 提示词（HXD/📝 Prompt）
 
-| 节点名                            | 说明                                       |
-| ------------------------------ | ---------------------------------------- |
-| 提示词库检索                         | 从 YouMind 2.3 等地移植上万条真提示词，可检索摄影风格描述，无需联网 |
-| 系统提示词库                         | 移植wns总系统提示词并制作加载器，本地快照 139 份             |
-| H_QwenPromptOptimizer          | 图像反推、提示词优化器增强版                           |
-| H_Box Reverse Prompt (Qwen-VL) | 根据H_layoutBBox 绘制的框来进行反推图像               |
-| H_MossImageLayoutPrompt        | MOSS 图像布局提示词翻译与清洗                        |
-| H_layoutBBox 布局框               | 可画框定位写描述的画布布局框制作节点                       |
+| 节点名                            | 说明                                                                |
+| ------------------------------ | ----------------------------------------------------------------- |
+| 提示词库检索                         | 从 YouMind 2.3 等地移植上万条真提示词，可检索摄影风格描述，无需联网                          |
+| 系统提示词库                         | 移植wns总系统提示词并制作加载器，本地快照 139 份                                      |
+| H_QwenPromptOptimizer          | 图像反推、提示词优化器增强版                                                    |
+| H_Box Reverse Prompt (Qwen-VL) | 根据H_layoutBBox 绘制的框来进行反推图像                                        |
+| H_MossImageLayoutPrompt        | MOSS 图像布局提示词翻译与清洗                                                 |
+| H_layoutBBox 布局框               | 可画框定位写描述的画布布局框制作节点                                                |
+| H_Layout Prompt (清洗/翻译/增强)     | 不再绑定 MOSS；支持 MOSS-Image、Ideogram 4.6、FLUX 3 Klein Layout 三种目标格式输出 |
 
 根据画框进行精确反推
 ![根据画框进行精确反推](./assets/image05.png)
@@ -179,12 +190,13 @@ python.exe  -s -m pip install llama_cpp_python-0.4.3+cu130-cp313-cp313-win_amd64
 
 ### 🦙 加载器（HXD/🦙 Loaders）
 
-| 节点名 | 说明 |
-|---|---|
-| H_Qwen 共享引擎加载器 | Qwen 引擎加载器（多节点共享一份引擎） |
-| H_Qwen 卸载共享引擎 | Qwen 引擎卸载 |
-| H_seedVR2 Loader | seedVR2 加载器，可加载 gguf |
-| LoRA 栈加载器 | 一个节点叠加多条 LoRA；点「+ 选择 LoRA」打开选择器，列表按模型目录分层缩进、可折叠 |
+| 节点名                                         | 说明                                              |
+| ------------------------------------------- | ----------------------------------------------- |
+| H_Qwen 共享引擎加载器                              | Qwen 引擎加载器（多节点共享一份引擎）                           |
+| H_Qwen 卸载共享引擎                               | Qwen 引擎卸载                                       |
+| H_seedVR2 Loader                            | seedVR2 加载器，可加载 gguf                            |
+| LoRA 栈加载器                                   | 一个节点叠加多条 LoRA；点「+ 选择 LoRA」打开选择器，列表按模型目录分层缩进、可折叠 |
+| Qwen-Image-2.1 Viggle Turbo LoRA (unmerged) | Qwen-Image-2.1 Viggle Turbo LoRA的专用加载器          |
 
 ### ⚡ T8 加速（HXD/⚡ Speed/Qwen2.1（T8））
 

@@ -1,17 +1,24 @@
 [中文](README.md)|English
 # H_ComfyUI
 
-A personal backup repository for ComfyUI custom nodes, bringing together commonly used third-party nodes and adapted versions in one place so you don't need to install many separate plugins.
+A personal backup repository for ComfyUI custom nodes to make ComfyUI easier to use, bringing together commonly used third-party nodes and adapted versions in one place so you don't need to install many separate plugins.
 
 ## Versions
 
-### v1.7.20
+### v1.8.1
+- Live refresh: color grading nodes such as H_Saturation, H_BrightnessContrast, and H_Levels gain a live refresh button; live refresh across all nodes is now mutually exclusive between nodes.
+- Added H_Layout Prompt (Cleanup / Translation / Enhancement): a multi-format layout prompt node sharing the cleanup / English translation / controlled enhancement pipeline with H_MossImageLayoutPrompt, no longer tied to MOSS; supports MOSS-Image, Ideogram 4.6, and FLUX 3 Klein Layout output formats, preserving the original `text` field verbatim.
+- Added H_Text: a standalone Nuke Text-style text layer rendered with Pillow as unpremultiplied RGBA, with Chinese font enumeration, line wrapping, alignment, letter/line spacing, outline and shadow; includes the same 2D transform knobs as H_Transform, can be composited directly onto a background via `format_image` with multi-layer serial stacking, and supports dragging, scaling, and rotating the text directly on the canvas.
+- Added a full-screen refine window: H_Text, H_Merge, H_Image_Crop, H_Inpaint_Crop, and H_Painter can enter a dedicated full-screen refine interface via the refine button, with WYSIWYG editing (parameter form, adjustable split panes, live refresh, Ctrl + left-click to restore defaults); unified Nuke-style ring-and-cross operator (move / single-axis scale / 45° uniform scale / snapping rotation / Ctrl to move the pivot), with layout box and layer transform kept separate.
+- Added a hand-drawn roto interaction kernel: anchors, tangent handles, closing, feathering, and keyboard shortcuts, plus shared view gestures (middle mouse / Space / Alt pan first, pointer-anchored wheel zoom), shared by H_Painter and H_Inpaint_Crop. ![H_Painter Refine](./assets/H_Painter.webp)
+- H_Painter adds image cloning: hold Ctrl to clone with the brush, hold Shift and drag the mouse left/right to resize the brush.
+- H_Qwen Shared Engine Loader adds llama-cpp version management: detects newer versions and prompts to install a matching wheel, with update and rollback support (including a local offline wheel archive).
 
+### v1.7.20
 - Subgraph floating panel ![Subgraph floating panel](./assets/subgraph+.webp)
 - H_Backdrop: preview the covered area before unfolding ![H_Backdrop](./assets/H_Backdrop.webp)
 
 ### v1.7.13
-
 - `ViggleSigmas` from Qwen-Image-2.1-viggle-turbo supports switching between 5 / 6 / 7 steps
 - `H_SigmaResample` adds a step-size band (Δσ between adjacent points) below the line chart, automatically highlights the largest single step, and can be toggled on/off
 - `H_Label`, Image Concat, and Multi-Image Concat add an "Expand Canvas" toggle, so text labels can be placed on an expanded bottom canvas instead of covering the original image
@@ -42,7 +49,7 @@ Locate your ComfyUI directory; for the desktop version it is usually:
 ```
 C:\Users\%UserName%\AppData\Local\Comfy-Desktop\ComfyUI-Installs\ComfyUI\ComfyUI\custom_nodes
 ```
-Clone this repository into `custom_nodes/H_ComfyUI`:
+Clone this repository into `custom_nodes/H_ComfyUI`
 ```
 git clone https://github.com/H-alp/H_ComfyUI.git
 ```
@@ -60,7 +67,7 @@ Or run according to your ComfyUI version:
 
 - Windows: double-click `install_requirements.bat`
 
-- The Qwen prompt optimizer node additionally requires `llama-cpp-python` (wheel source: [https://github.com/JamePeng/llama-cpp-python/releases](https://github.com/JamePeng/llama-cpp-python/releases)):
+- The Qwen prompt optimizer node additionally requires `llama-cpp-python` **wheel source: [https://github.com/JamePeng/llama-cpp-python/releases](https://github.com/JamePeng/llama-cpp-python/releases)**.
 ```
 python.exe  -s -m pip install llama_cpp_python-0.4.3+cu130-cp313-cp313-win_amd64.whl
 ```
@@ -90,6 +97,7 @@ python.exe  -s -m pip install llama_cpp_python-0.4.3+cu130-cp313-cp313-win_amd64
 | H_Shuffle | Nuke Shuffle-style channel remapping (A/B RGBA copies + constants 0/1) |
 | H_Premult | Premultiply / unpremultiply Alpha |
 | H_Mirror | Mirror flip |
+| H_Text | Nuke-style text node |
 
 ### 🖼️ Image (HXD/🖼️ Image)
 
@@ -101,6 +109,7 @@ python.exe  -s -m pip install llama_cpp_python-0.4.3+cu130-cp313-cp313-win_amd64
 | Image Folder Count (图片文件夹计数) | Count images in a folder |
 | Image Compare (图像对比) | Overlay A/B images and scrub a slider to compare; A/B outputs pass through unchanged for downstream use |
 | H_Painter | Embedded annotation canvas for drawing marks or masks; Shift + left/right drag to resize the brush |
+| H_Label | Add a text label below an image |
 
 ### 🎭 Mask (HXD/🎭 Mask)
 
@@ -131,7 +140,7 @@ python.exe  -s -m pip install llama_cpp_python-0.4.3+cu130-cp313-cp313-win_amd64
 | H_VectorscopeAnalysis | Vectorscope analysis: Rec.709 Cb/Cr vectorscope, embedded canvas and live refresh |
 
 Color grading and sharpening for post-processing
-![Post-processing_AdjustingSharpening](./assets/image04.png)
+![Post-processing_AdjustingSharpening](./workflows/Moss_inpaint_局部内绘.jpg)
 
 ### ✨ Filters (HXD/✨ Filter)
 
@@ -152,6 +161,7 @@ Color grading and sharpening for post-processing
 | H_Box Reverse Prompt (Qwen-VL) | Reverse prompt an image using boxes drawn by H_layoutBBox |
 | H_MossImageLayoutPrompt | Translation and cleanup of MOSS image layout prompts |
 | H_layoutBBox 布局框 | Canvas layout-box node for drawing boxes to locate and describe regions |
+| H_Layout Prompt (Cleanup / Translation / Enhancement) | No longer tied to MOSS; outputs MOSS-Image, Ideogram 4.6, and FLUX 3 Klein Layout formats |
 
 Precise reverse prompting from drawn boxes
 ![根据画框进行精确反推](./assets/image05.png)
@@ -173,7 +183,7 @@ Precise reverse prompting from drawn boxes
 | H_DisplayAny | Preview images/audio/video/text by type and pass through unchanged |
 | Enum Selector / Enum Selector (Advanced) (枚举选择器 / 枚举选择器（高级）) | Enum selection with dropdown refreshed dynamically from definitions |
 | Qwen Image 2.1 Text Encoding (No Negative) (Qwen Image 2.1 文本编码（无负面）) | Official Qwen text encoding with negative encoding removed; usable when cfg is 1 |
-| Qwen-Image-2.1 Viggle Turbo Sigmas | 6-step sigmas from Viggle |
+| Qwen-Image-2.1 Viggle Turbo Sigmas | Viggle 5 / 6 / 7-step sigmas |
 | H_Backdrop | Background canvas for writing notes and organizing the graph |
 | Model Preview Override (Live Canvas) (模型预览覆盖（实时画板）) | Capture each sampling step's latents into a live canvas, with optional tiny VAE true decoding; includes a hidden frame output |
 | Get Preview Frames (Per-Step IMAGE) (获取预览帧（每步 IMAGE）) | Extract the per-step preview sequence after sampling (noise → steps → final image), outputs an IMAGE batch |
@@ -190,6 +200,7 @@ Precise reverse prompting from drawn boxes
 | H_Qwen Unload Shared Engine (H_Qwen 卸载共享引擎) | Unload the Qwen engine |
 | H_seedVR2 Loader | seedVR2 loader, supports gguf |
 | LoRA Stack Loader (LoRA 栈加载器) | Stack multiple LoRAs in one node; click "+ 选择 LoRA" to open the selector, list is hierarchically indented by model folder and collapsible |
+| Qwen-Image-2.1 Viggle Turbo LoRA (unmerged) | Dedicated loader for Qwen-Image-2.1 Viggle Turbo LoRA |
 
 ### ⚡ T8 Acceleration (HXD/⚡ Speed/Qwen2.1（T8）)
 

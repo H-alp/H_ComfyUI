@@ -95,7 +95,7 @@ def _translate(text: str, src: str, dst: str) -> str:
     """翻译文本；网络失败/超限/非 200 回退原文，但失败绝不缓存。
 
     早期用 lru_cache 把失败也缓存了：一次瞬时断网会让同一句话永远不重试，
-    检索词一直为空、候选退化成 id 最小的随机几条（截图里的地狱/烤面包）。
+    检索词一直为空、候选退化成 id 最小的随机几条。
     现在只缓存成功结果；zh→en 成功时顺带清掉 _search 缓存，让那句话重算。
     """
     raw = " ".join(str(text or "").split())
@@ -271,7 +271,7 @@ def _to_english(text: str) -> str:
 def _expand_query(text: str, category_slug: str = "") -> tuple[str, ...]:
     """中文需求先整句翻英再提词；翻译失败回退同义词表；无词时用类别名兜底。
 
-    只靠同义词表永远补不全中文词汇（截图里"星巴克/靠窗/女孩"全没收录），
+    只靠同义词表永远补不全中文词汇，
     所以把整句需求翻成英文后再抽词，才是通用的中文检索路径。
     """
     source = str(text or "").lower()

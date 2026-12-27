@@ -1,5 +1,9 @@
 # -*- coding: utf-8 -*-
-"""黑底白字图像标签：拼接标签与 H_Label 单图标签共用的渲染/叠加实现。"""
+"""图像标签：拼接标签与 H_Label 单图标签共用的渲染/叠加实现。
+
+支持左对齐/居中/右对齐、黑底白字或白底黑字切换；由共用渲染函数统一保证
+三处节点（图像拼接 / 多图拼接 / H_Label）行为一致。
+"""
 import os
 
 import numpy as np
@@ -46,12 +50,33 @@ def _wrap_label_lines(draw, text, font, max_width):
     return lines
 
 
-def render_label(text, width, height):
-    """生成 [height, width, 3] uint8 黑底白字标签，自动换行并缩减字号。"""
-    canvas = Image.new("RGB", (max(1, width), max(1, height)), (0, 0, 0))
+LABEL_ALIGNS = ("左对齐", "居中", "右对齐")
+LABEL_BG_COLORS = ("黑色", "白色")
+
+
+def label_colors(bg_color="黑色"):
+    """返回 (底色, 文字色)：黑底白字，白底自动黑字。"""
+    white = str(bg_color or "黑色").strip().lower() in ("白色", "white", "#ffffff", "#fff")
+    return ((255, 255, 255), (0, 0, 0)) if white else ((0, 0, 0), (255, 255, 255))
+
+
+def _line_x(draw, line, font, width, pad, align):
+    """按对齐方式计算一行文字的起始 x。"""
+    a = str(align or "左对齐").strip().lower()
+    if a in ("居中", "center", "centre"):
+        return max(pad, int((width - draw.textlength(line, font=font)) // 2))
+    if a in ("右对齐", "right"):
+        return max(pad, int(width - pad - draw.textlength(line, font=font)))
+    return pad
+
+
+def render_label(text, width, height, align="左对齐", bg_color="黑色"):
+    """生成 [height, width, 3] uint8 标签，支持对齐与黑/白底色，自动换行并缩减字号。"""
+    bg, fg = label_colors(bg_color)
+    canvas = Image.new("RGB", (max(1, width), max(1, height)), bg)
     content = str(text or "").strip()
     if not content or width < 8 or height < 8:
-        return np.zeros((max(1, height), max(1, width), 3), dtype=np.uint8)
+        return np.full((max(1, height), max(1, width), 3), bg, dtype=np.uint8)
     draw = ImageDraw.Draw(canvas)
     pad = max(3, height // 6)
     max_w = max(1, width - pad * 2)
@@ -75,7 +100,7 @@ def render_label(text, width, height):
         lines[-1] = last + "…"
     y = max(pad, (height - len(lines) * line_h) // 2)
     for line in lines:
-        draw.text((pad, y), line, fill=(255, 255, 255), font=font)
+        draw.text((_line_x(draw, line, font, width, pad, align), y), line, fill=fg, font=font)
         y += line_h
     return np.asarray(canvas, dtype=np.uint8)
 
@@ -85,8 +110,8 @@ def label_height_for(image_height):
     return min(max(20, int(round(image_height * 0.09))), 80, image_height)
 
 
-def overlay_label(slot, text, show_label=True):
-    """把黑底白字标签叠加到 [B,H,W,C] 张量（或其切片）的底部，原地写入。"""
+def overlay_label(slot, text, show_label=True, align="左对齐", bg_color="黑色"):
+    """把标签叠加到 [B,H,W,C] 张量（或其切片）的底部，原地写入。"""
     if not show_label or not text or not str(text).strip():
         return
     if slot.dim() == 3:
@@ -95,7 +120,7 @@ def overlay_label(slot, text, show_label=True):
     lh = min(label_height_for(H), H)
     if lh <= 0 or W < 1:
         return
-    arr = render_label(str(text), W, lh)
+    arr = render_label(str(text), W, lh, align=align, bg_color=bg_color)
     overlay = torch.from_numpy(arr.astype(np.float32) / 255.0).to(
         device=slot.device, dtype=slot.dtype
     )
@@ -105,16 +130,16 @@ def overlay_label(slot, text, show_label=True):
         slot[:, H - lh:, :, :C] = overlay[..., :1].unsqueeze(0).expand(-1, -1, -1, C)
 
 
-def paint_label_bar(dst, text):
-    """把黑底白字标签写入扩展条带 [B, lh, W, C]（原地写入）。"""
+def paint_label_bar(dst, text, align="左对齐", bg_color="黑色"):
+    """把标签写入扩展条带 [B, lh, W, C]（原地写入）。"""
     if not text or not str(text).strip():
         return
     B, lh, W, C = dst.shape
     if lh <= 0 or W < 1:
         return
-    overlay = torch.from_numpy(render_label(str(text), W, lh).astype(np.float32) / 255.0).to(
-        device=dst.device, dtype=dst.dtype
-    )
+    overlay = torch.from_numpy(
+        render_label(str(text), W, lh, align=align, bg_color=bg_color).astype(np.float32) / 255.0
+    ).to(device=dst.device, dtype=dst.dtype)
     if C >= 3:
         dst[:, :, :, :3] = overlay.unsqueeze(0)
         if C > 3:
@@ -123,8 +148,8 @@ def paint_label_bar(dst, text):
         dst[:, :, :, :C] = overlay[..., :1].unsqueeze(0).expand(-1, -1, -1, C)
 
 
-def append_label_canvas(slot, text, show_label=True):
-    """在底部扩展黑底白字条，不改动原图像素；返回与输入同维度的新张量。"""
+def append_label_canvas(slot, text, show_label=True, align="左对齐", bg_color="黑色"):
+    """在底部扩展标签条，不改动原图像素；返回与输入同维度的新张量。"""
     if not show_label or not text or not str(text).strip():
         return slot
     was_3d = slot.dim() == 3
@@ -135,5 +160,5 @@ def append_label_canvas(slot, text, show_label=True):
         return slot
     out = torch.zeros((B, H + lh, W, C), device=t.device, dtype=t.dtype)
     out[:, :H, :, :] = t
-    paint_label_bar(out[:, H:, :, :], text)
+    paint_label_bar(out[:, H:, :, :], text, align=align, bg_color=bg_color)
     return out.squeeze(-1) if was_3d else out

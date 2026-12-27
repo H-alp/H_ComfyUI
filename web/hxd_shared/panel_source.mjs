@@ -87,6 +87,25 @@ export function upstreamSourceId(node, inputNames = ["image", "图像", "backgro
   } catch (_) { return null; }
 }
 
+/** 解析 DisplayAny 的缓存图引用：优先执行回传的 images，其次 hxd_cache 清单。 */
+function displayAnyImageRef(node) {
+  const ref = node.properties?.hxd_display_preview?.images?.[0];
+  if (ref?.filename) return ref;
+  const cache = node.widgets?.find((w) => w.name === "hxd_cache")?.value;
+  if (!cache) return null;
+  let parsed;
+  try { parsed = typeof cache === "string" ? JSON.parse(cache) : cache; } catch (_) { return null; }
+  const first = parsed?.files?.[0];
+  if (typeof first !== "string" || !first) return null;
+  const norm = first.replaceAll("\\", "/");
+  const filename = norm.split("/").pop();
+  if (!filename) return null;
+  const type = /\/temp\//i.test(norm) ? "temp"
+    : /\/input\//i.test(norm) ? "input"
+    : /\/output\//i.test(norm) ? "output" : "temp";
+  return { filename, type, subfolder: "" };
+}
+
 /**
  * 读单个节点"自身的图"：若它是 LoadImage/LoadImagePath 系列，直接拼 /view URL（零渲染）；
  * 否则探测它执行后存的固定名图 hxd_panel_out_<id>.png / hxd_panel_src_<id>.png。
@@ -96,6 +115,11 @@ export function upstreamSourceId(node, inputNames = ["image", "图像", "backgro
 async function nodeImageUrl(node) {
   if (!node) return null;
   const cls = node.comfyClass || node.type;
+  // DisplayAny 的预览图名为 hxd_display_<uuid>.png，路径记在 preview.images / hxd_cache。
+  if (cls === "DisplayAny" || cls === "H_DisplayAny") {
+    const ref = displayAnyImageRef(node);
+    return ref ? refUrl(ref) : null;
+  }
   // 直连 loader：读 widget 文件名拼 URL（与画板 loaderInfo 同规则，零渲染）。
   if (cls === "LoadImagePath") {
     const widget = node.widgets?.find((w) => w.name === "path");
@@ -274,7 +298,7 @@ export function collectOutputTargets(node, graph) {
  * beforeRun 用来在提交前同步面板状态（Painter 的隐藏 state / 局部重绘的磁盘蒙版 /
  * 裁剪框 widget）。afterRun 在 execution_success 后调用，只重取缓存图，不排队。
  */
-export async function runWorkflowOnce(state, { node, targets: explicitTargets, beforeRun, afterRun, status, liveRefresh = false } = {}) {
+export async function runWorkflowOnce(state, { node, targets: explicitTargets, beforeRun, afterRun, onSettle, status, liveRefresh = false } = {}) {
   if (!state || state.runBusy) {
     status?.("已有运行在进行中");
     return false;
@@ -307,6 +331,9 @@ export async function runWorkflowOnce(state, { node, targets: explicitTargets, b
     status?.(message);
     if (ok && typeof afterRun === "function") {
       try { afterRun(); } catch (_) { /* 刷新失败不影响已提交的运行 */ }
+    }
+    if (typeof onSettle === "function") {
+      try { onSettle(ok); } catch (_) { /* 结算回调异常不影响解锁 */ }
     }
   };
   const onSuccess = () => finish(true, "运行完成");

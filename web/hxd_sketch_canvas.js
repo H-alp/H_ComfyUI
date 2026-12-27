@@ -1,6 +1,6 @@
 // HXD 素描画板（可视化）—— 节点内嵌标注画板。
 // 自研：不依赖任何外部插件，不引入 GPL 依赖，零新增后端路由。
-// 与旧弹窗版 hxd_sketch_editor.js 并存：本文件只服务 SketchCanvas 节点。
+// 与旧弹窗版 hxd_sketch_editor.js 并存：本文件只服务 H_Painter 节点。
 //
 // 复用说明：
 //   - 图源只被动接收：节点执行时后端按节点 id 存固定名源图并经 executed 回传；
@@ -10,12 +10,28 @@
 //     hidden SketchState 契约不变，由本文件的 graphToPrompt 钩子注入。
 //   - 状态即时写 node.properties.sketchState（无需"保存"按钮，也不用关闭面板）。
 import { app } from "../../scripts/app.js";
+import { hxdAttachRefineButton } from "./hxd_shared/refine_core.mjs?v=20261227a";
 import { api } from "../../scripts/api.js";
 import {
   resolvePanelSource, watchPanelSource, scheduleRefresh, runWorkflowOnce,
-} from "./hxd_shared/panel_source.mjs?v=20261224c";
+} from "./hxd_shared/panel_source.mjs?v=20261227a";
+import {
+  BEZIER_TYPES, deriveBezier, sampleBezier, toCurveScreen, fromCurveScreen,
+  hitBezierHandle, moveBezierHandle, ensureBezierHandles, parseBezier, transformBezier,
+  fillPolygonPath,
+} from "./hxd_shared/bezier_path.mjs?v=20261227b";
+import {
+  rotoFeatherRamp, rotoBBox, hxdRotoDrawCurve, hxdRotoDrawFeather,
+  createRotoController,
+} from "./hxd_shared/roto_core.mjs?v=20261227b";
+import {
+  handlesFromPivot, hitGizmoHandle, computeGizmoDrag, drawGizmoHandles,
+} from "./hxd_shared/transform_gizmo.mjs?v=20261227a";
+import {
+  isPanStart, beginPan, panMove, endPan, computeView, wheelZoomAt,
+} from "./hxd_shared/canvas_view.mjs?v=20261227a";
 
-const NODE_TYPE = "SketchCanvas";
+const NODE_TYPE = "H_Painter";
 const W = "hxd_sketch_canvas";
 // 独立的 widget TYPE：不能与 name 相同，也不能撞到任何已注册的 Vue widget
 // 组件名，否则 Nodes 2.0 会用那个组件替掉我们的 DOM（Pixaroma 实测：registered
@@ -30,17 +46,19 @@ const COLORS = {
 const COLOR_NAMES = Object.keys(COLORS);
 // 标注线宽档位（与下方 S/M/L/XL 快速画笔大小共用按钮）
 const WIDTHS = { S: 0.003, M: 0.010, L: 0.016, XL: 0.030 };
+// 连续线宽：占图长边比例，与后端 STROKE_MIN/STROKE_MAX 对齐
+const STROKE_MIN = 0.001, STROKE_MAX = 0.05;
 // S/M/L/XL 对应蒙版笔刷像素半径（点档位同时设标注线宽与此处像素大小）
 const BRUSH_PRESETS = { S: 8, M: 24, L: 56, XL: 110 };
-// 上方工具条：选择/变换 / 框 / 圆 / 自由(=蒙版画笔) / 箭头 / 文字 / 橡皮
+// 上方工具条：选择/变换 / 框 / 圆 / 自由(=蒙版画笔) / 箭头 / 文字 / 克隆 / 橡皮
 const TOOLS = [
   ["select", "✥ 选择"], ["box", "▭ 框"], ["ellipse", "◯ 圆"], ["pen", "✎ 自由"],
-  ["arrow", "→ 箭头"], ["text", "T 文字"], ["erase", "⌫ 橡皮"],
+  ["arrow", "→ 箭头"], ["text", "T 文字"], ["roto", "✎ Roto"], ["clone", "◈ 克隆"], ["erase", "⌫ 橡皮"],
 ];
-// 走蒙版笔迹的工具：自由(pen)即画笔、橡皮(erase)；其余为标注工具。
+// 走蒙版笔迹的工具：自由(pen)即画笔、克隆(clone)、橡皮(erase)；其余为标注工具。
 // 旧工作流里的 pen 标注仍能被 validMark/drawMark/renderList 正常显示与删除。
-const MARK_TYPES = ["box", "ellipse", "pen", "arrow", "text"];
-const PAINT_TOOL_IDS = new Set(["pen", "erase"]);
+const MARK_TYPES = ["box", "ellipse", "pen", "arrow", "text", "roto"];
+const PAINT_TOOL_IDS = new Set(["pen", "erase", "clone"]);
 const MAX_MARKS = 64;
 /** Shift + 左键水平拖动调笔刷：向左缩小、向右放大，夹到 [2,120] 整数（与 InpaintCrop 同公式）。 */
 export function brushSizeFromShiftDrag(base, deltaX, min = 2, max = 120) {
@@ -48,6 +66,25 @@ export function brushSizeFromShiftDrag(base, deltaX, min = 2, max = 120) {
   const b = Number.isFinite(start) ? start : BRUSH_PRESETS.M;
   const d = Number(deltaX) || 0;
   return Math.max(min, Math.min(max, Math.round(b + d)));
+}
+/** Nuke RotoPaint Clone：由 Ctrl/Cmd 拖动会话求「源 − 目标」归一化偏移。
+    mode='source'：起点锚定源，指针为目标（Ctrl/Cmd+从源拖到目标）；
+    mode='target'：起点锚定目标，指针为源（Ctrl/Cmd+Shift+从目标拖到源）。 */
+export function cloneOffsetFromSetting(setting) {
+  if (!setting || !setting.anchor || !setting.cursor) return null;
+  const a = setting.anchor, c = setting.cursor;
+  return setting.mode === "target"
+    ? [c[0] - a[0], c[1] - a[1]]
+    : [a[0] - c[0], a[1] - c[1]];
+}
+/** 兼容旧笔迹的 src/origin 与新笔迹的 offset。 */
+export function strokeCloneOffset(stroke) {
+  if (!stroke) return [0, 0];
+  if (Array.isArray(stroke.offset) && stroke.offset.length >= 2) return [stroke.offset[0], stroke.offset[1]];
+  if (Array.isArray(stroke.src) && Array.isArray(stroke.origin)) {
+    return [stroke.src[0] - stroke.origin[0], stroke.src[1] - stroke.origin[1]];
+  }
+  return [0, 0];
 }
 // 蒙版离屏画布上限：超过此尺寸按缩放比绘制（笔迹仍按归一化坐标存，导出的 mask 与目标图同尺寸）
 const MASK_EXPORT_MAX = 2048;
@@ -72,9 +109,16 @@ function nearestColorName(hex) {
 /* ---- 标注变换几何：全部内联（不新增 mjs 静态导出——旧缓存缺导出会让整块脚本不执行）。
    坐标约定与后端 sketch_engine.py 一致：pts 归一化 0..1，rot 弧度，绕标注自身
    bbox 中心旋转；canvas 的 y 向下，正角顺时针，公式 x'=c*x-s*y, y'=s*x+c*y。 */
-const ROT_HANDLES = ["nw", "n", "ne", "e", "se", "s", "sw", "w", "rot"];
+const NUKE_MODE = { rot: "rotate", n: "scaleY", s: "scaleY", e: "scaleX", w: "scaleX", center: "move", diag: "scale", pivot: "pivot" };
 function markCenter(m, iw, ih) {
-  const xs = m.pts.map((p) => p[0] * iw), ys = m.pts.map((p) => p[1] * ih);
+  // pivot 与 H_Transform 的 center_x/y 同语义：显式轴心优先，缺省回退标注 bbox 中心
+  if (m.pivot && m.pts.length >= 2) return [m.pivot[0] * iw, m.pivot[1] * ih];
+  let pts = m.pts;
+  if (m.curve && (BEZIER_TYPES.includes(m.type) || m.type === "roto")) {
+    const parsed = parseBezier(m.curve);
+    if (parsed) pts = sampleBezier(parsed);
+  }
+  const xs = pts.map((p) => p[0] * iw), ys = pts.map((p) => p[1] * ih);
   return [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2];
 }
 function rotatePts(pts, cx, cy, ang, iw, ih) {
@@ -94,43 +138,12 @@ function markCorners(m, iw, ih, view) {
 function toScreenPoint(p, view) {
   return [view.ox + p[0] * view.scale, view.oy + p[1] * view.scale];
 }
-/** 变换框：旋转后 bbox 的四角/四边中点 + 旋转把手（顶部上方 22px）。返回屏幕坐标。 */
-function transformHandles(corners) {
-  const xs = corners.map((p) => p[0]), ys = corners.map((p) => p[1]);
-  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
-  const mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
-  return {
-    nw: [x0, y0], n: [mx, y0], ne: [x1, y0], e: [x1, my], se: [x1, y1],
-    s: [mx, y1], sw: [x0, y1], w: [x0, my], rot: [mx, y0 - 22],
-    box: { x0, y0, x1, y1, mx, my },
-  };
-}
-function hitHandle(handleMap, p, radius) {
-  for (const name of ROT_HANDLES) {
-    const h = handleMap[name];
-    if (h && Math.hypot(p.x - h[0], p.y - h[1]) <= radius) return name;
-  }
-  return null;
-}
 /** 缩放：以 (cx,cy) 像素中心为锚，按比例缩放归一化 pts。返回新 pts（不改入参）。 */
 function scalePts(pts, cx, cy, factorX, factorY, iw, ih) {
   return pts.map((p) => [
     Math.max(0, Math.min(1, (cx + (p[0] * iw - cx) * factorX) / iw)),
     Math.max(0, Math.min(1, (cy + (p[1] * ih - cy) * factorY) / ih)),
   ]);
-}
-/** 把手方位（旋转坐标系里的单位方向）反旋到标注的局部坐标系。 */
-function handleLocalDir(handle, rot) {
-  const map = { e: [1, 0], w: [-1, 0], n: [0, -1], s: [0, 1] };
-  let dx = 0, dy = 0;
-  if (handle.includes("e")) dx += 1;
-  if (handle.includes("w")) dx -= 1;
-  if (handle.includes("s")) dy += 1;
-  if (handle.includes("n")) dy -= 1;
-  if (!dx && !dy) return [0, 0];
-  const c = Math.cos(rot), s = Math.sin(rot);
-  // 逆旋转（把屏幕方向转回局部方向）
-  return [dx * c + dy * s, -dx * s + dy * c];
 }
 
 function systemAccent() {
@@ -144,15 +157,33 @@ function systemAccent() {
     return /^#[0-9a-fA-F]{3,8}$/.test(v) ? v : "#0b8ce9";
   } catch (_) { return "#0b8ce9"; }
 }
-function log(text) { console.log("[HXD SketchCanvas]", text); }
+function log(text) { console.log("[HXD H_Painter]", text); }
 function validMark(m) {
   if (!m || typeof m !== "object" || !MARK_TYPES.includes(m.type)) return false;
   if (!COLORS[m.color] || !WIDTHS[m.w] || !Array.isArray(m.pts)) return false;
   // rot 可选：缺席或非法一律视为 0（旧工作流零回归）；有限值收进 [-2π,2π]。
   if (m.rot !== undefined && (typeof m.rot !== "number" || !isFinite(m.rot))) return false;
+  if (m.stroke !== undefined && (typeof m.stroke !== "number" || !isFinite(m.stroke))) return false;
+  if (m.outline !== undefined && typeof m.outline !== "boolean") return false;
+  if (m.opacity !== undefined && (typeof m.opacity !== "number" || !isFinite(m.opacity))) return false;
+  if (m.pivot !== undefined && (!Array.isArray(m.pivot) || m.pivot.length < 2 ||
+      !isFinite(Number(m.pivot[0])) || !isFinite(Number(m.pivot[1])))) return false;
+  if (m.type === "roto" && !m.curve) return false;
   if (m.pts.length < (m.type === "text" ? 1 : 2)) return false;
   return m.pts.every((p) => Array.isArray(p) && p.length >= 2 &&
     isFinite(Number(p[0])) && isFinite(Number(p[1])));
+}
+/** 连续线宽优先于 S/M/L/XL 档位；与后端 line_px 同口径。 */
+function markWidthRatio(m) {
+  const s = Number(m.stroke);
+  return Number.isFinite(s) && s > 0 ? Math.max(STROKE_MIN, Math.min(STROKE_MAX, s)) : (WIDTHS[m.w] || WIDTHS.M);
+}
+/** 当前有效 Bezier：显式 curve 优先，否则按 type+pts 推导（框/圆/箭头）。 */
+function markBezier(m) {
+  if (!(BEZIER_TYPES.includes(m.type) || m.type === "roto")) return null;
+  const parsed = m.curve ? parseBezier(m.curve) : null;
+  if (parsed) return parsed;
+  return m.type === "roto" ? null : deriveBezier(m.type, m.pts);
 }
 function readState(node) {
   try {
@@ -181,18 +212,20 @@ function readPaint(node) {
 function injectedState(node) {
   const raw = readState(node);
   const marks = (Array.isArray(raw?.marks) ? raw.marks : []).filter(validMark).slice(0, MAX_MARKS);
-  const out = { marks, removeMarks: raw?.removeMarks !== false, promptOn: raw?.promptOn !== false };
+  const out = { marks, removeMarks: raw?.removeMarks !== false, promptOn: raw?.promptOn === true };
   // 顶层 blur（矢量标注 MASK 羽化）独立透传：只在 state 真的存过时才写。
   // 老 state 无此字段 -> 后端 marks_blur=0（零回归），前端回读仍能回退 paint.blur。
   if (raw && typeof raw.blur === "number" && isFinite(raw.blur)) {
     out.blur = Math.max(0, Math.min(32, raw.blur));
   }
+  // 顶层全局补洞：无笔迹时（仅框/圆/roto 闭环）也会写在这里，必须随状态一起回读。
+  if (raw && raw.fillHoles === true) out.fillHoles = true;
   const paint = readPaint(node);
   if (paint) out.paint = paint;
   return out;
 }
 
-/* ---- graphToPrompt 钩子：只处理 SketchCanvas；旧 Sketch 由 hxd_sketch_editor.js 负责 ---- */
+/* ---- graphToPrompt 钩子：只处理 H_Painter；旧 Sketch 由 hxd_sketch_editor.js 负责 ---- */
 function buildIndex() {
   const index = new Map(), seen = new Set();
   const visit = (graph) => {
@@ -216,7 +249,7 @@ function findNode(index, id) {
   return tail && index.has(tail) ? index.get(tail) : null;
 }
 function installPromptHook() {
-  if (typeof app.graphToPrompt !== "function" || app._hxdSketchCanvasPromptPatched) return;
+  if (typeof app.graphToPrompt !== "function" || app._hxdHPainterPromptPatched) return;
   const original = app.graphToPrompt;
   app.graphToPrompt = async function (...args) {
     const result = await original.apply(this, args);
@@ -234,10 +267,10 @@ function installPromptHook() {
           entry.inputs[HIDDEN_INPUT] = JSON.stringify(injectedState(node));
         }
       }
-    } catch (e) { console.error("[HXD SketchCanvas] prompt injection failed", e); }
+    } catch (e) { console.error("[HXD H_Painter] prompt injection failed", e); }
     return result;
   };
-  app._hxdSketchCanvasPromptPatched = true;
+  app._hxdHPainterPromptPatched = true;
   log("prompt hook active");
 }
 
@@ -331,13 +364,14 @@ const CSS = `
 .hxd-sk-bar button{background:#30343c;color:#ddd;border:1px solid #59616d;border-radius:3px;
   padding:2px 6px;font:11px system-ui,sans-serif;line-height:normal;cursor:pointer;box-sizing:border-box;}
 .hxd-sk-bar button:hover{background:#3b414b;}
+.hxd-sk-bar button.hxd-sk-roto-tool{display:none;}
 .hxd-sk-bar button.on{border-color:var(--primary);color:var(--primary);
   background:color-mix(in srgb,var(--primary) 12%,transparent);}
 .hxd-sk-colors button{flex:0 0 20px;height:20px;padding:0;border-radius:50%;}
 .hxd-sk-colors button.on{outline:2px solid var(--primary);outline-offset:1px;}
 .hxd-sk-sep{width:1px;height:16px;background:#59616d;margin:0 2px;}
 .hxd-sk-status{margin-left:auto;font-size:10px;color:#aaa;white-space:nowrap;}
-.hxd-sk-viewport{position:relative;flex:1 1 0px;width:100%;min-height:200px;box-sizing:border-box;
+.hxd-sk-viewport{position:relative;flex:1 1 0px;width:100%;min-height:110px;box-sizing:border-box;
   overflow:hidden;background:#20242b;border:1px solid #59616d;border-radius:4px;touch-action:none;}
 .hxd-sk-viewport canvas{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair;}
 /* 自由画笔/橡皮：跟随鼠标的圆形笔刷光标（直径=真实落笔范围），显示时隐藏原生十字光标 */
@@ -356,7 +390,7 @@ const CSS = `
   background:rgba(20,22,28,.92);color:#ffd24a;border:1px solid #ffd24a;
   font:10px system-ui,sans-serif;white-space:nowrap;}
 /* 标注列表：照 H_layoutBBox 的行式样式——每行自带颜色调节 + 提示词输入 */
-.hxd-sk-list{display:flex;flex-direction:column;gap:3px;overflow-y:auto;flex:0 0 auto;
+.hxd-sk-list{display:flex;flex-direction:column;gap:3px;overflow-y:auto;flex:0 1 auto;min-height:0;
   max-height:132px;padding-top:4px;}
 .hxd-sk-row{display:flex;align-items:center;gap:4px;flex:0 0 auto;padding:2px 4px;font-size:10px;
   background:#2c313b;border:1px solid #454c58;border-radius:3px;cursor:pointer;}
@@ -379,6 +413,10 @@ const CSS = `
 .hxd-sk-stroke .hxd-sk-type{color:#9fb4c8;}
 .hxd-sk-stroke button{background:transparent;border:0;color:#e05252;padding:0 2px;cursor:pointer;font-size:10px;}
 .hxd-sk-row button{background:transparent;color:#e05252;border:none;cursor:pointer;font-size:11px;padding:0 2px;}
+.hxd-sk-row button.hxd-sk-mode{background:#333a44;color:#cfe8ff;border:1px solid #4a5563;border-radius:3px;font-size:10px;padding:0 4px;}
+.hxd-sk-row button.hxd-sk-mode.on{border-color:var(--primary);color:var(--primary);}
+.hxd-sk-row span.hxd-sk-op-label{flex:0 0 auto;color:#8b93a5;font-size:10px;}
+.hxd-sk-row input.hxd-sk-op{flex:0 0 40px;width:40px;background:#262b32;color:#cfe8ff;border:1px solid #454e59;border-radius:3px;font-size:10px;padding:1px 2px;}
 .hxd-sk-empty{font-size:10px;color:#7a828e;padding:4px;text-align:center;}
 /* 像素蒙版层控件 */
 .hxd-sk-paintbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:3px 0;flex:0 0 auto;
@@ -415,7 +453,9 @@ function createPreview(node) {
   const strokeList = document.createElement("div"); strokeList.className = "hxd-sk-list hxd-sk-strokes";
   const paintbar = document.createElement("div"); paintbar.className = "hxd-sk-paintbar";
   // 去掉原底部两输入框：提示词/文字内容改为列表行内直接编辑（对齐 H_layoutBBox）
-  inner.append(bar, viewport, list, strokeList, paintbar);
+  // 参数条放在画布与列表之前：节点高度固定时列表/画布先被压缩，描边/补洞等开关不会被挤出可视区。
+  // 全屏精修用显式 grid-column/grid-row 定位，与 DOM 顺序无关。
+  inner.append(bar, paintbar, viewport, list, strokeList);
 
   // 固定高度下限要容得下全部内容：bar(~30) + viewport(min 200) + inputs(~30)
   // + list(~30) + gap/padding(~30) ≈ 320。太小会让 viewport 撑破 inner 被裁。
@@ -452,8 +492,17 @@ function createPreview(node) {
     // 标注变换会话：{index, mode:'move'|'scale'|'rotate', handle, startRot, startPts,
     //   anchorPts, startMouse, centerPx}；仅 select 工具下产生。
     transform: null,
+    // Bezier 控制点拖动会话：{index, kind, startCurve, startMouse, moved}
+    bezierDrag: null,
+    // 选中 roto 羽化拖动会话：{index, anchor:[stage x, stage y]}
+    featherDrag: null,
+    // 最近点选的锚点（E 扩羽化 / Shift+E 取消对象）：{mark, point}
+    activeAnchor: null,
+    // 手绘 Bezier roto 草稿：{ curve:{points,handles,closed}, drag:{index}|null }
+    rotoPath: null, rotoHover: null,
     // 标注工具与蒙版工具平铺在同一工具条，统一用 state.tool；是否走笔迹看 PAINT_TOOL_IDS
-    tool: "box", color: COLOR_NAMES[0], w: "M",
+    tool: "box", color: COLOR_NAMES[0], w: "M", stroke: null,
+    cloneOffset: null, cloneSetting: null, cursorNorm: null, cloneStamp: null,
     draft: null, drawing: false, zoom: 1, panX: 0, panY: 0, colorCursor: 0,
     disposed: false, loaderKey: "", upstreamPreviewUrl: null,
     view: { scale: 1, ox: 0, oy: 0 },
@@ -462,7 +511,9 @@ function createPreview(node) {
     // 顶层 blur 优先；老 state 无顶层字段时回退 paint.blur（滑杆显示不漂移）
     blurRadius: Math.max(0, Math.min(32, Number(saved.blur ?? saved.paint?.blur ?? 0) || 0)),
     fillHoles: false,
-    maskCanvas: null, mctx: null, maskDirty: false,
+    // roto 彩色轮廓描边显示开关（默认开，保持现有外观；按节点持久化，纯显示偏好）
+    rotoStroke: node.properties?.hxdSketchOutline !== false,
+    maskCanvas: null, mctx: null, maskDirty: false, srcCanvas: null, srcCtx: null,
     undoStack: [], redoStack: [], maxUndo: 24,
     paintDrawing: false, paintLast: null, paintRestoring: false,
     // 逐笔记录（仅供列表显示/单笔删除）：{tool,color,size,hardness,pts:[[x,y]...]}。
@@ -481,9 +532,13 @@ function createPreview(node) {
   }
   // 工具条：框 / 圆 / 自由(画笔) / 箭头 / 文字 / 橡皮 —— 一行平铺，点选即切换
   const toolBtns = TOOLS.map(([id, label]) => {
-    const b = button(label, PAINT_TOOL_IDS.has(id)
-      ? (id === "pen" ? "自由画笔：涂抹蒙版" : "橡皮：擦除蒙版笔迹")
-      : `${id} 标注`);
+    const b = button(label, id === "roto"
+      ? "手绘 Bezier roto：点击落锚点，按住拖出切线柄，点首点 / 双击 / Enter / 右键闭合，Esc 取消（精修面板）"
+      : (PAINT_TOOL_IDS.has(id)
+        ? (id === "pen" ? "自由画笔：涂抹蒙版"
+          : (id === "clone" ? "Nuke 克隆：按住 Ctrl/Cmd 从源拖到目标设定偏移后再涂抹；Ctrl/Cmd+Shift 从目标拖到源"
+            : "橡皮：擦除蒙版笔迹"))
+        : `${id} 标注`), id === "roto" ? "hxd-sk-roto-tool" : "");
     b.dataset.tool = id; bar.append(b); return b;
   });
   bar.append(Object.assign(document.createElement("span"), { className: "hxd-sk-sep" }));
@@ -497,12 +552,13 @@ function createPreview(node) {
   const widthBtns = Object.keys(WIDTHS).map((name) => {
     const b = button(name, `画笔大小 ${name}（同时设标注线宽）`); b.dataset.w = name; bar.append(b); return b;
   });
-  const promptBtn = button("提示词：开", "关闭后本节点 prompt 输出为空串（画遮罩不需要提示词时点它）");
+  const promptBtn = button("提示词：关", "默认关闭，仅输出遮罩；开启后本节点 prompt 才输出标注提示词");
   const undoBtn = button("撤销", "撤销上一步（标注或笔迹统一，不随工具）");
   const redoBtn = button("重做", "重做上一次撤销");
   const clearBtn = button("清空", "一次清空所有标注与笔迹（含笔迹列表）");
   const loadBtn = button("重新加载", "仅局部重跑画板所在链，让当前参数与笔迹生效并刷新图像");
   bar.append(promptBtn, undoBtn, redoBtn, clearBtn, loadBtn);
+  hxdAttachRefineButton(bar, loadBtn, node);
   const status = document.createElement("span"); status.className = "hxd-sk-status"; bar.append(status);
 
   /* ---- 像素蒙版参数条（常驻；工具已并入上方工具条） ---- */
@@ -516,13 +572,26 @@ function createPreview(node) {
     wrap.append(input, pv); paintbar.append(wrap);
     return { input, pv, fmt };
   }
+  /** 框/圆/箭头描边粗细直接跟随画笔大小：画笔直径(源像素) ÷ 图长边 = 线宽比例。 */
+  function brushStrokeRatio() {
+    const iw = state.image?.naturalWidth || 0, ih = state.image?.naturalHeight || 0;
+    const long = Math.max(iw, ih) || 1024;
+    return Math.max(STROKE_MIN, Math.min(STROKE_MAX, state.brushSize / long));
+  }
   const sizeSlider = mkSlider("画笔", 2, 120, state.brushSize, 1, (v) => setBrushSize(v));
-  sizeSlider.input.title = "Shift + 左键在画布上左右拖动可直接调笔刷大小";
+  sizeSlider.input.title = "画笔大小：同时决定自由画笔/橡皮/克隆直径与框/圆/箭头/roto 描边粗细；选中标注时实时改它；Shift + 左键在画布上左右拖动可直接调";
   function setBrushSize(v) {
     const n = Math.max(2, Math.min(120, Math.round(Number(v) || BRUSH_PRESETS.M)));
     state.brushSize = n;
     sizeSlider.input.value = String(n);
     sizeSlider.pv.textContent = String(n);
+    // 画笔大小同时决定框/圆/箭头/roto 描边粗细（含已选中标注，画完仍可随时改）
+    const r = brushStrokeRatio();
+    state.stroke = r;
+    const m = state.marks[state.selected];
+    if (m) { m.stroke = r; commit(); }
+    if (state.draft) state.draft.stroke = r;
+    markTools(); draw();
     updateBrushCursor();
   }
   const hardSlider = mkSlider("硬度", 0, 100, state.hardness, 1, (v) => { state.hardness = v; }, (v) => v + "%");
@@ -537,23 +606,56 @@ function createPreview(node) {
   });
   const fillLabel = document.createElement("label");
   const fillCheck = document.createElement("input"); fillCheck.type = "checkbox"; fillCheck.checked = state.fillHoles;
+  fillCheck.title = "补洞：把所有封闭区域填满（含仅描边的框/圆/roto 闭环与自由画笔闭环）";
   fillCheck.addEventListener("change", () => { state.fillHoles = fillCheck.checked; paramsChanged(); });
   fillLabel.append(fillCheck, document.createTextNode("补洞")); paintbar.append(fillLabel);
+  const outlineLabel = document.createElement("label");
+  const outlineCheck = document.createElement("input");
+  outlineCheck.type = "checkbox"; outlineCheck.checked = state.rotoStroke;
+  outlineCheck.className = "hxd-sk-outline";
+  outlineCheck.title = "roto 描边：关闭后 roto 不再画彩色轮廓线，只保留淡色区域与金色虚线编辑引导；即时作用于已画 roto，纯显示开关，不影响蒙版与出图";
+  outlineLabel.title = outlineCheck.title;
+  outlineLabel.append(outlineCheck, document.createTextNode("roto 描边")); paintbar.append(outlineLabel);
+  outlineCheck.addEventListener("change", () => {
+    state.rotoStroke = outlineCheck.checked;
+    node.properties = node.properties || {};
+    node.properties.hxdSketchOutline = outlineCheck.checked;
+    node.setDirtyCanvas?.(true, true);
+    try { app.graph?.change?.(); } catch (_) {}
+    draw();
+  });
 
   function markTools() {
     for (const b of toolBtns) b.classList.toggle("on", b.dataset.tool === state.tool);
     for (const b of colorBtns) b.classList.toggle("on", b.dataset.color === state.color);
-    for (const b of widthBtns) b.classList.toggle("on", b.dataset.w === state.w);
+    for (const b of widthBtns) b.classList.toggle("on", !state.stroke && b.dataset.w === state.w);
     promptBtn.textContent = "提示词：" + (state.promptOn ? "开" : "关");
     promptBtn.classList.toggle("on", state.promptOn);
   }
   function commit() {
     node.properties = node.properties || {};
+    const marks = state.marks.slice(0, MAX_MARKS).filter(validMark).map((m) => {
+      const clean = { ...m };
+      if (clean.curve) {
+        const parsed = parseBezier(clean.curve);
+        if (parsed) clean.curve = parsed;
+        else delete clean.curve;
+      }
+      if (clean.type === "roto") syncRotoBBox(clean);
+      if (clean.outline !== true) delete clean.outline;
+      if (clean.opacity !== undefined) {
+        const op = Math.max(0, Math.min(1, Number(clean.opacity)));
+        if (op >= 1) delete clean.opacity; else clean.opacity = op;
+      }
+      return clean;
+    });
     const out = {
-      marks: state.marks.slice(0, MAX_MARKS).filter(validMark),
+      marks,
       removeMarks: state.removeMarks, promptOn: state.promptOn,
       // 顶层 blur 独立于 paint：只有框/圆/箭头/文字（无笔迹）时也要羽化 MASK。
       blur: state.blurRadius,
+      // 顶层补洞：无笔迹时（仅描边形状闭环等）也生效；同时保留在 paint 内兼容旧版。
+      fillHoles: state.fillHoles,
     };
     // 像素笔迹层：导出透明底彩色 RGBA PNG（rgb 字段）。后端合成到 image 并用 alpha 做蒙版。
     // 无笔迹时不写 paint（走旧路径）；source 恒 union。
@@ -573,6 +675,8 @@ function createPreview(node) {
     node.properties.sketchState = JSON.stringify(out);
     node.setDirtyCanvas?.(true, true);
     try { app.graph?.setDirtyCanvas?.(true, true); app.graph?.change?.(); } catch (_) {}
+    // 画板状态写 properties 不触发 widget callback，统一通知公共实时刷新控制器。
+    node._hxdLiveRefresh?.requestAutoRun?.();
   }
   function syncSelection() { /* 行内直接编辑，无需同步底部输入框 */ }
   // 行式标注列表（对齐 H_layoutBBox）：徽章 + 类型 + 颜色 + 提示词 + 文字内容 + 删除。
@@ -584,7 +688,7 @@ function createPreview(node) {
       const d = document.createElement("div"); d.className = "hxd-sk-empty";
       d.textContent = "在图上拖动即可标注；下面每一行可直接改颜色、提示词"; list.append(d); return;
     }
-    const TYPE_LABEL = { box: "框", ellipse: "圆", pen: "自由", arrow: "箭头", text: "文字" };
+    const TYPE_LABEL = { box: "框", ellipse: "圆", pen: "自由", arrow: "箭头", text: "文字", roto: "Roto" };
     state.marks.forEach((m, i) => {
       const row = document.createElement("div");
       row.className = "hxd-sk-row" + (i === state.selected ? " sel" : "");
@@ -609,9 +713,41 @@ function createPreview(node) {
       const note = document.createElement("input"); note.type = "text";
       note.value = m.note || ""; note.placeholder = "描述 / 提示词…"; note.maxLength = 400;
       note.addEventListener("pointerdown", (e) => e.stopPropagation());
-      note.addEventListener("click", (e) => { e.stopPropagation(); state.selected = i; draw(); });
+      note.addEventListener("click", (e) => { e.stopPropagation(); state.selected = i; markTools(); draw(); });
       note.addEventListener("input", () => { m.note = note.value; commit(); });
-      const parts = [badge, type, swatch, note];
+      // roto 只写蒙版：无颜色/提示词语义，行内只留编号、类型、描边/透明度与删除
+      const parts = m.type === "roto" ? [badge, type] : [badge, type, swatch, note];
+      // 框/圆/roto：填充/描边切换 + 蒙版不透明度（画完仍可改）
+      if (m.type === "box" || m.type === "ellipse" || m.type === "roto") {
+        const mode = document.createElement("button"); mode.type = "button";
+        mode.className = "hxd-sk-mode" + (m.outline ? " on" : "");
+        mode.textContent = m.outline ? "边" : "填";
+        mode.title = "填充 / 描边切换：描边只画轮廓（线宽跟随画笔大小），内部不填充；开启补洞后闭环自动填满";
+        mode.addEventListener("pointerdown", (e) => e.stopPropagation());
+        mode.addEventListener("click", (e) => {
+          e.stopPropagation(); pushUndo();
+          if (m.outline) delete m.outline; else m.outline = true;
+          renderList(); commit(); draw();
+        });
+        parts.push(mode);
+        const opLabel = document.createElement("span");
+        opLabel.className = "hxd-sk-op-label"; opLabel.textContent = "透明";
+        opLabel.title = "不透明度 0–100%：同时作用于蒙版强度与画布/标注显示";
+        const op = document.createElement("input"); op.type = "number";
+        op.className = "hxd-sk-op"; op.min = "0"; op.max = "100"; op.step = "5";
+        op.value = String(Math.round((m.opacity == null ? 1 : m.opacity) * 100));
+        op.title = "不透明度 0–100%：同时作用于蒙版强度与画布/标注显示";
+        op.addEventListener("pointerdown", (e) => { e.stopPropagation(); pushUndo(); });
+        op.addEventListener("click", (e) => e.stopPropagation());
+        op.addEventListener("input", () => {
+          let v = Math.round(Number(op.value));
+          if (!Number.isFinite(v)) v = 100;
+          v = Math.max(0, Math.min(100, v));
+          if (v >= 100) delete m.opacity; else m.opacity = v / 100;
+          commit(); draw();
+        });
+        parts.push(opLabel, op);
+      }
       // 文字标注额外给一个输入框改画布上显示的文字
       if (m.type === "text") {
         const text = document.createElement("input"); text.type = "text";
@@ -629,7 +765,7 @@ function createPreview(node) {
       });
       parts.push(del);
       row.addEventListener("pointerdown", (e) => e.stopPropagation());
-      row.addEventListener("click", (e) => { e.stopPropagation(); state.selected = i; renderList(); draw(); });
+      row.addEventListener("click", (e) => { e.stopPropagation(); state.selected = i; renderList(); markTools(); draw(); });
       row.append(...parts); list.append(row);
     });
   }
@@ -641,6 +777,9 @@ function createPreview(node) {
     canvas.height = Math.max(1, viewport.clientHeight);
     draw();
   }
+  // 精修全屏与节点内嵌共用同一画布与视图状态：关闭精修回到节点后必须复位缩放/平移，
+  // 否则小画布会沿用全屏视图（放大偏移或图像移出视口，看起来歪掉/空白）。
+  state.resetView = () => { state.zoom = 1; state.panX = 0; state.panY = 0; fitCanvas(); };
 
   /* ---- 像素笔迹层：离屏画布（透明底 + 彩色笔迹），尺寸跟随原图 ----
      笔迹用当前色标颜色画在透明底上：alpha 既做 RGB 合成的权重，也做蒙版强度。 */
@@ -662,6 +801,9 @@ function createPreview(node) {
       try { mctx.drawImage(old, 0, 0, w, h); } catch (_) {}
     }
     state.maskCanvas = mc; state.mctx = mctx;
+    // 克隆采样源画布：与笔迹层同尺寸，保存未叠加标注/笔迹的上游图像
+    const sc = document.createElement("canvas"); sc.width = w; sc.height = h;
+    state.srcCanvas = sc; state.srcCtx = sc.getContext("2d", { willReadFrequently: true });
     return true;
   }
   // 完整快照：imageData（像素层，含 legacy）+ marks + strokes，三者同步，撤销不会让列表与画布打架。
@@ -703,7 +845,7 @@ function createPreview(node) {
     state.undoStack.push(takeSnapshot());
     restoreMask(next); state.maskDirty = true; commit(); draw();
   }
-  // 清空：标注与笔迹一次全清（用户反馈「切到标注工具就清不了笔迹」——不再随工具分流）。
+  // 清空：标注与笔迹一次全清，不随工具分流。
   // 只清当前有内容的部分；两者都空时给出提示。
   function clearCurrent() {
     const hasMarks = state.marks.length > 0;
@@ -719,12 +861,39 @@ function createPreview(node) {
     commit(); draw(); status.textContent = "已清空标注与笔迹";
   }
   // 单点落笔绘制（paintAt 与 rebuildMask 共用）：归一化坐标 -> 离屏画布像素。
-  function strokeDot(p, tool, color, size, hardness) {
+  function strokeDot(p, tool, color, size, hardness, stroke) {
     const ctx = state.mctx;
     if (!ctx || !state.maskCanvas) return;
     const [mw, mh] = [state.maskCanvas.width, state.maskCanvas.height];
     const x = p[0] * mw, y = p[1] * mh;
     const r = Math.max(1, size / 2 * (mw / (state.image?.naturalWidth || 512)));
+    if (tool === "clone") {
+      // Nuke RotoPaint Clone：把源图（上游原图）按固定偏移的整块像素复制到笔刷位置，
+      // 笔刷仅提供羽化 alpha，不是单点取色涂抹；不采样已写笔迹，避免自我反馈。
+      if (!state.srcCanvas) return;
+      const off = strokeCloneOffset(stroke);
+      const sp = [p[0] + off[0], p[1] + off[1]];
+      if (sp[0] < 0 || sp[0] > 1 || sp[1] < 0 || sp[1] > 1) return;
+      const d = Math.max(2, Math.ceil(r * 2));
+      let stamp = state.cloneStamp;
+      if (!stamp) { stamp = document.createElement("canvas"); state.cloneStamp = stamp; }
+      if (stamp.width !== d || stamp.height !== d) { stamp.width = d; stamp.height = d; }
+      const sctx = stamp.getContext("2d");
+      sctx.clearRect(0, 0, d, d);
+      sctx.globalCompositeOperation = "source-over";
+      const sx = sp[0] * state.srcCanvas.width, sy = sp[1] * state.srcCanvas.height;
+      sctx.drawImage(state.srcCanvas, sx - r, sy - r, d, d, 0, 0, d, d);
+      sctx.globalCompositeOperation = "destination-in";
+      const hard = Math.max(0, Math.min(1, hardness / 100));
+      const grad = sctx.createRadialGradient(r, r, r * hard, r, r, r);
+      grad.addColorStop(0, "rgba(0,0,0,1)");
+      grad.addColorStop(1, "rgba(0,0,0,0)");
+      sctx.fillStyle = hard >= 1 ? "#000" : grad;
+      sctx.beginPath(); sctx.arc(r, r, r, 0, Math.PI * 2); sctx.fill();
+      sctx.globalCompositeOperation = "source-over";
+      ctx.drawImage(stamp, x - r, y - r);
+      return;
+    }
     if (tool === "erase") {
       ctx.globalCompositeOperation = "destination-out";
       ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
@@ -746,10 +915,10 @@ function createPreview(node) {
   // 像素笔迹：落一点 + 记录到当前笔（若传入）。
   function paintAt(p, stroke) {
     if (!state.maskCanvas || !state.mctx) return;
-    strokeDot(p, state.tool, state.color, state.brushSize, state.hardness);
+    strokeDot(p, state.tool, state.color, state.brushSize, state.hardness, stroke);
     if (stroke) stroke.pts.push([p[0], p[1]]);
     state.maskDirty = true;
-    draw();
+    requestDraw();
   }
   // 从 strokes 重建整层（删除某笔/撤销后调用）：清空透明底，按序重放每笔的点。
   function rebuildMask() {
@@ -766,10 +935,10 @@ function createPreview(node) {
           const step = Math.max(0.0005, s.size / 4000);
           const n = Math.min(64, Math.max(1, Math.ceil(dist / step)));
           for (let k = 1; k < n; k++) {
-            strokeDot([a[0] + (p[0] - a[0]) * k / n, a[1] + (p[1] - a[1]) * k / n], s.tool, s.color, s.size, s.hardness);
+            strokeDot([a[0] + (p[0] - a[0]) * k / n, a[1] + (p[1] - a[1]) * k / n], s.tool, s.color, s.size, s.hardness, s);
           }
         }
-        strokeDot(p, s.tool, s.color, s.size, s.hardness);
+        strokeDot(p, s.tool, s.color, s.size, s.hardness, s);
       }
     }
     state.maskDirty = true;
@@ -784,7 +953,7 @@ function createPreview(node) {
       const badge = document.createElement("span"); badge.className = "hxd-sk-badge";
       if (s.color && COLORS[s.color]) badge.style.borderColor = COLORS[s.color];
       const type = document.createElement("span"); type.className = "hxd-sk-type";
-      type.textContent = s.legacy ? "历史笔迹" : (s.tool === "erase" ? "橡皮" : "笔迹");
+      type.textContent = s.legacy ? "历史笔迹" : (s.tool === "erase" ? "橡皮" : (s.tool === "clone" ? "克隆" : "笔迹"));
       const del = document.createElement("button"); del.textContent = "✕"; del.title = "删除这一笔";
       del.addEventListener("pointerdown", (e) => e.stopPropagation());
       del.addEventListener("click", (e) => {
@@ -803,12 +972,13 @@ function createPreview(node) {
             state.view.oy + p[1] * (state.image?.naturalHeight || 1) * state.view.scale];
   }
   function drawMark(m, index, isDraft) {
-    const stroke = COLORS[m.color] || COLORS.red;
-    const lw = Math.max(2, WIDTHS[m.w] * Math.max(state.image?.naturalWidth || 1, state.image?.naturalHeight || 1) * state.view.scale);
+    const stroke = m.type === "roto" ? (COLORS[state.color] || COLORS.red) : (COLORS[m.color] || COLORS.red);
+    const lw = Math.max(2, markWidthRatio(m) * Math.max(state.image?.naturalWidth || 1, state.image?.naturalHeight || 1) * state.view.scale);
     ctx.save();
     ctx.strokeStyle = stroke; ctx.fillStyle = stroke;
     ctx.lineWidth = lw; ctx.lineCap = "round"; ctx.lineJoin = "round";
-    if (isDraft) ctx.globalAlpha = 0.65;
+    const markOp = m.opacity == null ? 1 : Math.max(0, Math.min(1, Number(m.opacity)));
+    ctx.globalAlpha = (isDraft ? 0.65 : 1) * markOp;
     const ang = m.rot || 0;
     if (ang) {
       // 绕标注自身 bbox 中心旋转；与后端 sketch_engine._rotated_px 同公式
@@ -819,15 +989,91 @@ function createPreview(node) {
       const sy = state.view.oy + c[1] * state.view.scale;
       ctx.translate(sx, sy); ctx.rotate(ang); ctx.translate(-sx, -sy);
     }
-    const pts = m.pts.map(toScreen);
-    if (m.type === "box" && pts.length >= 2) {
+    const bez = markBezier(m);
+    const pts = bez ? sampleBezier(bez, m.type === "roto" ? 16 : 12).map(toScreen) : m.pts.map(toScreen);
+    if (bez && pts.length >= 2) {
+      if (m.type === "roto") {
+        // roto 只写蒙版：填充模式半透明白填充（有羽化则叠出软边渐变）、描边模式只画轮廓环；金色虚边标边界
+        // 彩色轮廓描边受「roto 描边」开关控制，可随时关闭
+        const iw = state.image?.naturalWidth || 1, ih = state.image?.naturalHeight || 1;
+        ctx.save();
+        const markAlpha = ctx.globalAlpha;
+        const curved = parseBezier(m.curve);
+        const ramp = curved && curved.closed && !m.outline
+          ? rotoFeatherRamp(curved, iw, ih) : null;
+        if (ramp) {
+          const toS = (pt) => toScreen([pt[0] / iw, pt[1] / ih]);
+          ctx.fillStyle = "rgba(255,255,255,.32)";
+          for (const layer of ramp) {
+            ctx.globalAlpha = markAlpha * layer.alpha;
+            fillPolygonPath(ctx, layer.poly.map(toS));
+          }
+          ctx.globalAlpha = markAlpha;
+          // 羽化外沿（青色虚线）
+          ctx.beginPath();
+          const outer = ramp[0].poly.map(toS);
+          ctx.moveTo(outer[0][0], outer[0][1]);
+          for (let i = 1; i < outer.length; i++) ctx.lineTo(outer[i][0], outer[i][1]);
+          ctx.closePath();
+          ctx.strokeStyle = "rgba(80,200,255,.9)"; ctx.lineWidth = 1.2;
+          ctx.setLineDash([3, 3]); ctx.stroke(); ctx.setLineDash([]);
+        }
+        ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+        ctx.closePath();
+        // 与框/圆同构：填充模式叠一层淡色内部，切「边」后仅留轮廓；金色虚线是编辑引导。
+        if (!m.outline && !ramp) {
+          ctx.fillStyle = "rgba(255,255,255,.22)"; ctx.globalAlpha = markAlpha * 0.6; ctx.fill();
+          ctx.globalAlpha = markAlpha;
+        }
+        if (state.rotoStroke) {
+          ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.lineJoin = "round"; ctx.stroke();
+        }
+        ctx.strokeStyle = "rgba(255,210,26,.9)"; ctx.lineWidth = 1.2; ctx.setLineDash([5, 4]); ctx.stroke();
+        ctx.restore();
+      } else if (m.type === "arrow") {
+        const a = pts[pts.length - 2], b = pts[pts.length - 1];
+        ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+        for (let i = 1; i < pts.length - 1; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+        ctx.stroke();
+        const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
+        const head = Math.max(6, lw * 4.2), half = 0.45;
+        ctx.beginPath(); ctx.moveTo(b[0], b[1]);
+        ctx.lineTo(b[0] - head * Math.cos(ang - half), b[1] - head * Math.sin(ang - half));
+        ctx.lineTo(b[0] - head * Math.cos(ang + half), b[1] - head * Math.sin(ang + half));
+        ctx.closePath(); ctx.fill();
+      } else {
+        ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+        if (bez.closed) ctx.closePath();
+        // 框/圆填充模式叠一层淡色内部（与 roto 同构），描边模式只留轮廓——开关可见
+        if (bez.closed && !m.outline && (m.type === "box" || m.type === "ellipse")) {
+          const a = ctx.globalAlpha;
+          ctx.fillStyle = "rgba(255,255,255,.22)"; ctx.globalAlpha = a * 0.6; ctx.fill();
+          ctx.globalAlpha = a; ctx.fillStyle = stroke;
+        }
+        ctx.stroke();
+      }
+    } else if (m.type === "box" && pts.length >= 2) {
       const [a, b] = pts;
-      ctx.strokeRect(Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1]));
+      const rx0 = Math.min(a[0], b[0]), ry0 = Math.min(a[1], b[1]);
+      const rw = Math.abs(b[0] - a[0]), rh = Math.abs(b[1] - a[1]);
+      if (!m.outline) {
+        const a0 = ctx.globalAlpha;
+        ctx.fillStyle = "rgba(255,255,255,.22)"; ctx.globalAlpha = a0 * 0.6; ctx.fillRect(rx0, ry0, rw, rh);
+        ctx.globalAlpha = a0; ctx.fillStyle = stroke;
+      }
+      ctx.strokeRect(rx0, ry0, rw, rh);
     } else if (m.type === "ellipse" && pts.length >= 2) {
       const [a, b] = pts;
       ctx.beginPath();
       ctx.ellipse((a[0] + b[0]) / 2, (a[1] + b[1]) / 2,
         Math.max(1, Math.abs(b[0] - a[0]) / 2), Math.max(1, Math.abs(b[1] - a[1]) / 2), 0, 0, Math.PI * 2);
+      if (!m.outline) {
+        const a0 = ctx.globalAlpha;
+        ctx.fillStyle = "rgba(255,255,255,.22)"; ctx.globalAlpha = a0 * 0.6; ctx.fill();
+        ctx.globalAlpha = a0; ctx.fillStyle = stroke;
+      }
       ctx.stroke();
     } else if (m.type === "pen" && pts.length >= 2) {
       ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
@@ -849,7 +1095,8 @@ function createPreview(node) {
       ctx.fillText(m.text || "", pts[0][0], pts[0][1] + size * 0.35);
     }
     if (!isDraft && typeof index === "number") {
-      const anchor = pts[0], r = Math.max(9, lw * 1.2);
+      const badgePt = (m.type === "roto" && bez && bez.points?.length) ? bez.points[0] : m.pts[0];
+      const anchor = toScreen(badgePt), r = Math.max(9, lw * 1.2);
       ctx.globalAlpha = 1;
       ctx.beginPath(); ctx.arc(anchor[0], anchor[1], r, 0, Math.PI * 2);
       ctx.fillStyle = "rgba(0,0,0,.7)"; ctx.fill();
@@ -860,37 +1107,65 @@ function createPreview(node) {
     }
     ctx.restore();
   }
-  /** 选中标注的变换框：旋转后的外接矩形 + 8 缩放把手 + 1 旋转把手。 */
+  /** 选中标注的公共 Nuke 圆环操作器：中心为标注轴心（缺省 bbox 中心），尺寸按屏幕固定。 */
+  const uiScale = () => canvas.width / Math.max(1, canvas.getBoundingClientRect().width);
   function transformMap(m, iw, ih) {
-    const corners = markCorners(m, iw, ih, state.view);
-    return transformHandles(corners);
+    const [x, y] = toScreenPoint(markCenter(m, iw, ih), state.view);
+    return handlesFromPivot(x, y, 40 * uiScale());
   }
   function drawTransformBox(m, iw, ih) {
     const map = transformMap(m, iw, ih);
-    const b = map.box;
+    drawGizmoHandles(ctx, map, { active: state.transform?.mode, hover: state.hoverGizmo });
+  }
+  /** 选中框/圆/箭头时的可编辑 Bezier 锚点（白）与黄色切线柄。 */
+  function editableCurve(m) {
+    if (!(BEZIER_TYPES.includes(m.type) || m.type === "roto")) return null;
+    const bez = m.curve ? parseBezier(m.curve) : markBezier(m);
+    return bez ? ensureBezierHandles(bez) : null;
+  }
+  function drawBezierHandles(m, iw, ih) {
+    const bez = editableCurve(m);
+    if (!bez) return;
     ctx.save();
-    ctx.strokeStyle = "#0b8ce9"; ctx.lineWidth = 1.5; ctx.setLineDash([5, 3]);
-    ctx.strokeRect(b.x0 - 6, b.y0 - 6, b.x1 - b.x0 + 12, b.y1 - b.y0 + 12);
-    ctx.setLineDash([]);
-    // 旋转把手：从顶边中点连一条线到把手
-    ctx.beginPath(); ctx.moveTo(b.mx, b.y0 - 6); ctx.lineTo(map.rot[0], map.rot[1]);
-    ctx.strokeStyle = "#ffd21a"; ctx.stroke();
-    for (const name of ROT_HANDLES) {
-      const h = map[name];
-      const r = name === "rot" ? 5 : 4;
-      ctx.beginPath(); ctx.arc(h[0], h[1], r, 0, Math.PI * 2);
-      ctx.fillStyle = name === "rot" ? "#ffd21a" : "#fff";
-      ctx.strokeStyle = "#0b8ce9"; ctx.lineWidth = 1;
+    bez.points.forEach((p, i) => {
+      const s = toCurveScreen(p, state.view, iw, ih);
+      const h = bez.handles[i];
+      if (h) {
+        for (const k of [0, 1]) {
+          const hs = toCurveScreen(h[k], state.view, iw, ih);
+          ctx.beginPath(); ctx.moveTo(s[0], s[1]); ctx.lineTo(hs[0], hs[1]);
+          ctx.strokeStyle = "#ffd21a"; ctx.lineWidth = 1; ctx.stroke();
+          ctx.beginPath(); ctx.arc(hs[0], hs[1], 4, 0, Math.PI * 2);
+          ctx.fillStyle = "#ffd21a"; ctx.strokeStyle = "#111"; ctx.lineWidth = 1;
+          ctx.fill(); ctx.stroke();
+        }
+      }
+      ctx.beginPath(); ctx.arc(s[0], s[1], 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = "#fff"; ctx.strokeStyle = "#0b8ce9"; ctx.lineWidth = 1.5;
       ctx.fill(); ctx.stroke();
+    });
+    // roto 羽化把手：小空心蓝圈标出每个锚点拉出的羽化位置
+    if (m.type === "roto") {
+      hxdRotoDrawFeather(ctx, bez, {
+        iw, ih, view: state.view,
+        normToStage: (p) => toCurveScreen(p, state.view, iw, ih),
+      });
     }
     ctx.restore();
   }
-  /** 选择命中：先测选中标注的把手，再测任一标注本体（后画的优先）。 */
+  /** 选择命中：先测 Bezier 控制点/锚点，再测变换把手，最后测标注本体（后画的优先）。 */
   function hitSelect(sp) {
     const iw = state.image?.naturalWidth || 1, ih = state.image?.naturalHeight || 1;
+    const tol = 9 * (canvas.width / Math.max(1, canvas.getBoundingClientRect().width));
     if (state.selected >= 0 && state.marks[state.selected]) {
-      const map = transformMap(state.marks[state.selected], iw, ih);
-      const h = hitHandle(map, sp, 9 * (canvas.width / Math.max(1, canvas.getBoundingClientRect().width)));
+      const m = state.marks[state.selected];
+      const bez = editableCurve(m);
+      if (bez) {
+        const b = hitBezierHandle(bez, sp, state.view, iw, ih, tol);
+        if (b) return { index: state.selected, bezier: b };
+      }
+      const map = transformMap(m, iw, ih);
+      const h = hitGizmoHandle(map, sp.x, sp.y, tol, !!sp.ctrlKey);
       if (h) return { index: state.selected, handle: h };
     }
     const radius = 10 * (canvas.width / Math.max(1, canvas.getBoundingClientRect().width));
@@ -906,38 +1181,105 @@ function createPreview(node) {
     }
     return null;
   }
+  function startBezierDrag(hit, sp, altKey) {
+    const m = state.marks[hit.index];
+    state.activeAnchor = { mark: hit.index, point: hit.bezier.index };
+    pushUndo();
+    state.bezierDrag = {
+      index: hit.index, kind: hit.bezier.kind, handleIndex: hit.bezier.index,
+      mirror: !altKey, startCurve: editableCurve(m),
+      startMouse: [sp.x, sp.y], moved: false,
+    };
+  }
+  function applyBezierDrag(sp) {
+    const t = state.bezierDrag;
+    if (!t || !state.marks[t.index]) return;
+    if (Math.hypot(sp.x - t.startMouse[0], sp.y - t.startMouse[1]) > 0.5) t.moved = true;
+    const iw = state.image?.naturalWidth || 1, ih = state.image?.naturalHeight || 1;
+    const pos = fromCurveScreen(sp, state.view, iw, ih);
+    state.marks[t.index].curve = moveBezierHandle(t.startCurve, t.handleIndex, t.kind, pos, t.mirror);
+    requestDraw();
+  }
+  function finishBezierDrag() {
+    const t = state.bezierDrag;
+    state.bezierDrag = null;
+    if (!t) return;
+    if (!t.moved) state.undoStack.pop();
+    else {
+      if (state.marks[t.index]?.type === "roto") syncRotoBBox(state.marks[t.index]);
+      commit(); renderList();
+    }
+    draw();
+  }
+  /** 由 roto.curve 重算归一化 bbox 写回 pts（供选择框 / 命中 / 变换与旧字段兼容）。 */
+  function syncRotoBBox(m) {
+    if (!m || m.type !== "roto" || !m.curve) return;
+    const bbox = rotoBBox(m.curve);
+    if (bbox) m.pts = bbox;
+  }
   function startTransform(hit, sp) {
     const m = state.marks[hit.index];
     const iw = state.image?.naturalWidth || 1, ih = state.image?.naturalHeight || 1;
     const c = markCenter(m, iw, ih);
     state.transform = {
-      index: hit.index, handle: hit.handle || "move",
-      mode: hit.handle === "rot" ? "rotate" : (hit.handle ? "scale" : "move"),
+      index: hit.index, handle: hit.handle || "center",
+      mode: NUKE_MODE[hit.handle] || "move",
       startPts: m.pts.map((p) => [p[0], p[1]]),
+      startCurve: m.curve ? parseBezier(m.curve) : null,
       startRot: m.rot || 0,
-      centerPx: c,
-      startMouse: [sp.x, sp.y],
-      startAngle: Math.atan2(sp.y - (state.view.oy + c[1] * state.view.scale),
-                             sp.x - (state.view.ox + c[0] * state.view.scale)),
+      startPivot: m.pivot ? [m.pivot[0], m.pivot[1]] : [c[0] / iw, c[1] / ih],
+      centerPx: c, centerScreen: toScreenPoint(c, state.view),
+      startMouse: [sp.x, sp.y], startPx: [sp.x, sp.y],
+      viewScale: state.view.scale,
+      // 公共操作器的线性部分按 rotate 计算；标注 rot 顺时针正，故取反传入，
+      // Ctrl 拖轴心时公共 pivot 分支的 A @ Δc = (fx, fy) 才与标注实际旋转同向。
+      start: {
+        tx: 0, ty: 0, rotate: -(m.rot || 0) * 180 / Math.PI,
+        scale: 1, scaleX: 1, scaleY: 1, centerX: 0, centerY: 0,
+      },
     };
   }
-  /** 拖动变换：把屏幕位移换算成归一化增量，改 mark.pts / mark.rot。 */
+  /** 拖动变换：复用公共 Nuke 操作器算出 draft，再映射到标注的 pts / curve / rot。 */
   function applyTransform(sp) {
     const t = state.transform;
     if (!t || !state.marks[t.index]) return;
     if (Math.hypot(sp.x - t.startMouse[0], sp.y - t.startMouse[1]) > 0.5) t.moved = true;
     const m = state.marks[t.index];
     const iw = state.image?.naturalWidth || 1, ih = state.image?.naturalHeight || 1;
-    const sc = state.view.scale;
-    if (t.mode === "move") {
-      const dx = (sp.x - t.startMouse[0]) / (iw * sc);
-      const dy = (sp.y - t.startMouse[1]) / (ih * sc);
-      m.pts = t.startPts.map(([x, y]) => [Math.max(0, Math.min(1, x + dx)), Math.max(0, Math.min(1, y + dy))]);
+    const clamp = (v) => Math.max(0, Math.min(1, v));
+    const d = computeGizmoDrag({ ...t, centerPx: t.centerScreen }, [sp.x, sp.y]);
+    if (t.mode === "pivot") {
+      // 与 H_Transform 的 Ctrl 轴心同语义：十字跟随指针，画面保持静止。
+      // 公共分支解出轴心位移 Δc（A @ Δc = 指针位移）；标注没有 tx/ty，
+      // 故令 pts 平移 ΔP = (I - R^-1) @ Δc，使 c' + R@(P+ΔP-c') = c + R@(P-c)。
+      const dcx = d.centerX, dcy = d.centerY;
+      const cc = Math.cos(t.startRot || 0), ss = Math.sin(t.startRot || 0);
+      const ux = (dcx - (cc * dcx + ss * dcy)) / iw;
+      const uy = (dcy - (-ss * dcx + cc * dcy)) / ih;
+      m.pts = t.startPts.map(([x, y]) => [clamp(x + ux), clamp(y + uy)]);
+      if (t.startCurve) m.curve = transformBezier(t.startCurve, ([x, y]) => [clamp(x + ux), clamp(y + uy)]);
+      const pv = t.startPivot;
+      m.pivot = [
+        Math.max(-2, Math.min(3, pv[0] + dcx / iw)),
+        Math.max(-2, Math.min(3, pv[1] + dcy / ih)),
+      ];
+    } else if (t.mode === "move") {
+      const dx = d.tx / iw, dy = -d.ty / ih;
+      m.pts = t.startPts.map(([x, y]) => [clamp(x + dx), clamp(y + dy)]);
+      if (t.startCurve) m.curve = transformBezier(t.startCurve, ([x, y]) => [clamp(x + dx), clamp(y + dy)]);
     } else if (t.mode === "rotate") {
-      const ang = Math.atan2(sp.y - (state.view.oy + t.centerPx[1] * sc),
-                             sp.x - (state.view.ox + t.centerPx[0] * sc));
-      m.rot = Math.max(-2 * Math.PI, Math.min(2 * Math.PI, t.startRot + (ang - t.startAngle)));
-    } else if (t.mode === "scale") {
+      // 标注 rot 为屏幕顺时针正，公共操作器 rotate 为逆时针正，故取相对增量并取反
+      const delta = -(d.rotate - t.start.rotate) * Math.PI / 180;
+      m.rot = Math.max(-2 * Math.PI, Math.min(2 * Math.PI, t.startRot + delta));
+      if (t.startCurve && delta) {
+        const cxn = t.centerPx[0] / iw, cyn = t.centerPx[1] / ih;
+        const cc = Math.cos(delta), ss = Math.sin(delta);
+        m.curve = transformBezier(t.startCurve, ([x, y]) => {
+          const px = (x - cxn) * iw, py = (y - cyn) * ih;
+          return [clamp(cxn + (px * cc - py * ss) / iw), clamp(cyn + (px * ss + py * cc) / ih)];
+        });
+      }
+    } else {
       // 单点标注（文字）没有可缩放的 bbox：改用线宽档位缩放字号。
       if (t.startPts.length < 2) {
         const order = Object.keys(WIDTHS);
@@ -949,23 +1291,15 @@ function createPreview(node) {
         }
         draw(); return;
       }
-      // 屏幕位移 -> 源图像素位移 -> 反旋到标注局部坐标 -> 以中心缩放 pts。
-      const rot = t.startRot;
-      const ddx = (sp.x - t.startMouse[0]) / sc, ddy = (sp.y - t.startMouse[1]) / sc;
-      const lr = rot === 0 ? [ddx, ddy] : [ddx * Math.cos(rot) + ddy * Math.sin(rot),
-                                            -ddx * Math.sin(rot) + ddy * Math.cos(rot)];
-      const xs = t.startPts.map((p) => p[0] * iw), ys = t.startPts.map((p) => p[1] * ih);
-      const halfW = Math.max(1e-6, (Math.max(...xs) - Math.min(...xs)) / 2);
-      const halfH = Math.max(1e-6, (Math.max(...ys) - Math.min(...ys)) / 2);
-      const dir = handleLocalDir(t.handle, rot);
-      let fx = 1, fy = 1;
-      if (dir[0]) fx = Math.max(0.05, 1 + (lr[0] * dir[0]) / halfW);
-      if (dir[1]) fy = Math.max(0.05, 1 + (lr[1] * dir[1]) / halfH);
-      if (t.handle === "e" || t.handle === "w") fy = 1;
-      if (t.handle === "n" || t.handle === "s") fx = 1;
+      const fx = d.scale * d.scaleX, fy = d.scale * d.scaleY;
       m.pts = scalePts(t.startPts, t.centerPx[0], t.centerPx[1], fx, fy, iw, ih);
+      if (t.startCurve) {
+        const cxn = t.centerPx[0] / iw, cyn = t.centerPx[1] / ih;
+        m.curve = transformBezier(t.startCurve, ([x, y]) =>
+          [clamp(cxn + (x - cxn) * fx), clamp(cyn + (y - cyn) * fy)]);
+      }
     }
-    draw();
+    requestDraw();
   }
   function finishTransform() {
     if (!state.transform) return;
@@ -974,6 +1308,65 @@ function createPreview(node) {
     if (t.moved) pushUndo();  // 纯点选（未拖动）不产生空撤销步
     commit(); renderList(); draw();
   }
+  // 高频交互（笔迹移动 / 拖动标注 / 平移缩放）合并到每帧一次重绘：
+  // pointermove 可达 125–1000Hz，逐事件全画布重绘（底图 + 笔迹层 + 标注）会让精修窗口明显卡顿。
+  let _drawQueued = false;
+  function requestDraw() {
+    if (state.disposed || _drawQueued) return;
+    _drawQueued = true;
+    const flush = () => { _drawQueued = false; draw(); };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(flush);
+    else flush();
+  }
+  function setStatus(t) { if (status.textContent !== t) status.textContent = t; }
+  const roto = createRotoController({
+    state,
+    size: () => [state.image?.naturalWidth || 1, state.image?.naturalHeight || 1],
+    view: () => state.view,
+    norm: (e) => normPos(e),
+    stage: (e) => stagePos(e),
+    cssScale: () => canvas.width / Math.max(1, canvas.getBoundingClientRect().width),
+    toStage: (pt) => {
+      const v = state.view;
+      return [v.ox + pt[0] * (state.image?.naturalWidth || 1) * v.scale,
+              v.oy + pt[1] * (state.image?.naturalHeight || 1) * v.scale];
+    },
+    setStatus, requestDraw, pushUndo,
+    commit: () => {
+      const m = state.marks[state.selected];
+      if (m && m.type === "roto") syncRotoBBox(m);
+      commit(); renderList();
+    },
+    capture: (id) => viewport.setPointerCapture?.(id),
+    markCount: () => state.marks.length,
+    maxMarks: () => MAX_MARKS,
+    selectedCurve: () => {
+      const m = state.marks[state.selected];
+      return m && m.type === "roto" && m.curve ? m.curve : null;
+    },
+    setSelectedCurve: (curve) => {
+      const m = state.marks[state.selected];
+      if (m && m.type === "roto") m.curve = curve;
+    },
+    activeAnchorIndex: () => state.activeAnchor && state.activeAnchor.mark === state.selected
+      ? state.activeAnchor.point : -1,
+    setActiveAnchor: (index) => { state.activeAnchor = { mark: state.selected, point: index }; },
+    addClosedRoto: (curve) => {
+      const bbox = rotoBBox(curve);
+      const m = {
+        type: "roto", color: "white", w: state.w,
+        pts: bbox || [[0, 0], [0, 0]],
+        curve, note: "",
+      };
+      if (state.stroke != null) m.stroke = state.stroke;
+      pushUndo();
+      state.marks.push(m);
+      state.selected = state.marks.length - 1;
+      state.tool = "select";
+      state.transform = null;
+      markTools(); renderList(); commit();
+    },
+  });
   function draw() {
     if (state.disposed) return;
     const cw = canvas.width, ch = canvas.height;
@@ -982,13 +1375,12 @@ function createPreview(node) {
       ctx.fillStyle = "#888"; ctx.font = "12px system-ui, sans-serif";
       ctx.textAlign = "center"; ctx.textBaseline = "middle";
       ctx.fillText("连接图像输入后自动显示；或点「重新加载」", cw / 2, ch / 2);
-      status.textContent = "源：等待上游图像";
+      setStatus("源：等待上游图像");
       updateBrushCursor();
       return;
     }
     const iw = state.image.naturalWidth, ih = state.image.naturalHeight;
-    const base = Math.min(cw / iw, ch / ih), scale = base * state.zoom;
-    const ox = (cw - iw * scale) / 2 + state.panX, oy = (ch - ih * scale) / 2 + state.panY;
+    const { scale, ox, oy } = computeView(cw, ch, iw, ih, state.zoom, state.panX, state.panY);
     state.view.scale = scale; state.view.ox = ox; state.view.oy = oy;
     ctx.drawImage(state.image, ox, oy, iw * scale, ih * scale);
     state.marks.forEach((m, i) => drawMark(m, i, false));
@@ -999,6 +1391,7 @@ function createPreview(node) {
       const m = state.marks[state.selected];
       if (state.tool === "select") {
         drawTransformBox(m, iw, ih);
+        drawBezierHandles(m, iw, ih);
       } else {
         const xs = m.pts.map((p) => toScreen(p)[0]), ys = m.pts.map((p) => toScreen(p)[1]);
         ctx.save(); ctx.setLineDash([4, 3]); ctx.strokeStyle = "#fff"; ctx.lineWidth = 1;
@@ -1007,7 +1400,24 @@ function createPreview(node) {
         ctx.restore();
       }
     }
-    status.textContent = `标注 ${state.marks.length} · ${Math.round(state.zoom * 100)}% · ${iw}×${ih}`;
+    if (state.rotoPath) {
+      hxdRotoDrawCurve(ctx, state.rotoPath.curve, {
+        normToStage: (pt) => [state.view.ox + pt[0] * iw * state.view.scale,
+                              state.view.oy + pt[1] * ih * state.view.scale],
+        accent: "#0b8ce9", active: true, hover: state.rotoHover,
+        iw, ih, view: state.view,
+      });
+    }
+    setStatus(`标注 ${state.marks.length} · ${Math.round(state.zoom * 100)}% · ${iw}×${ih}`);
+    const rotoStatus = roto.statusText(state.tool);
+    if (rotoStatus) setStatus(rotoStatus);
+    if (state.tool === "clone") {
+      const off = state.cloneSetting ? cloneOffsetFromSetting(state.cloneSetting) : state.cloneOffset;
+      setStatus(off
+        ? `克隆偏移 (${Math.round(off[0] * iw)}, ${Math.round(off[1] * ih)})px · 黄十字=源 / 青圈=目标`
+        : "克隆：按住 Ctrl/Cmd 从源拖到目标设定偏移");
+    }
+    drawCloneOverlay();
     updateBrushCursor();
   }
 
@@ -1021,16 +1431,21 @@ function createPreview(node) {
     // 使圆点直径与真实落笔范围不符（缩放画布后尤其明显）。
     return Math.max(4, state.brushSize * (state.view.scale || 1));
   }
+  let _bcKey = "";
   function updateBrushCursor() {
     const shifting = !!(state.shift || state.brushDrag);
-    viewport.classList.toggle("hxd-sk-shift", shifting);
     // Shift 调大小时圆形光标不隐藏：随 brushSize 实时缩放，用户能看到真实笔刷范围
     const on = PAINT_TOOL_IDS.has(state.tool) && !!state.image && !!state.cursorInside;
+    const d = on ? paintCursorDiameter() : 0;
+    // 状态不变就不碰 DOM（draw 每帧都会调它，重复写 style/class 会触发样式重算）
+    const key = `${shifting}|${on}|${state.tool}|${state.brushSize}|${state.shift}|${d.toFixed(2)}`;
+    if (key === _bcKey) return;
+    _bcKey = key;
+    viewport.classList.toggle("hxd-sk-shift", shifting);
     brushCursor.classList.toggle("on", on);
     brushCursor.classList.toggle("resizing", on && shifting);
     viewport.classList.toggle("hxd-sk-brush-on", on);
     if (!on) return;
-    const d = paintCursorDiameter();
     brushCursor.style.width = `${d}px`;
     brushCursor.style.height = `${d}px`;
     if (shifting) brushCursor.dataset.size = String(state.brushSize);
@@ -1041,12 +1456,49 @@ function createPreview(node) {
     const r = canvas.getBoundingClientRect();
     return { x: (e.clientX - r.left) * (canvas.width / r.width), y: (e.clientY - r.top) * (canvas.height / r.height) };
   }
+  /* ---- Nuke Clone 指针覆盖层：黄圈十字=源，青圈=目标，虚线示偏移；
+       按住 Ctrl/Cmd 拖动设定偏移时同样实时显示，明确哪个是采样源。 ---- */
+  function cloneOverlayPoints() {
+    if (state.cloneSetting) {
+      const s = state.cloneSetting;
+      return s.mode === "target"
+        ? { src: s.cursor, dst: s.anchor }
+        : { src: s.anchor, dst: s.cursor };
+    }
+    if (!state.cloneOffset || !state.cursorNorm) return null;
+    const dst = state.cursorNorm, off = state.cloneOffset;
+    return { src: [dst[0] + off[0], dst[1] + off[1]], dst };
+  }
+  function drawCloneOverlay() {
+    if (state.tool !== "clone" || !state.image) return;
+    const pts = cloneOverlayPoints();
+    if (!pts) return;
+    const toPx = (n) => [state.view.ox + n[0] * state.image.naturalWidth * state.view.scale,
+                         state.view.oy + n[1] * state.image.naturalHeight * state.view.scale];
+    const src = toPx(pts.src), dst = toPx(pts.dst);
+    const r = Math.max(2, state.brushSize * state.view.scale / 2);
+    ctx.save();
+    ctx.setLineDash([4, 3]); ctx.strokeStyle = "rgba(69,224,255,.75)"; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(src[0], src[1]); ctx.lineTo(dst[0], dst[1]); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = "#45e0ff"; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(dst[0], dst[1], r, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = "#ffd24a";
+    ctx.beginPath(); ctx.arc(src[0], src[1], r, 0, Math.PI * 2); ctx.stroke();
+    const k = Math.min(r * 0.55, 8);
+    ctx.beginPath();
+    ctx.moveTo(src[0] - k, src[1]); ctx.lineTo(src[0] + k, src[1]);
+    ctx.moveTo(src[0], src[1] - k); ctx.lineTo(src[0], src[1] + k);
+    ctx.stroke();
+    ctx.restore();
+  }
   function positionBrushCursor(e) {
     if (!state.cursorInside) return;
     // 必须复用 stagePos 的 buffer 坐标（canvas.width/rect.width 换算）。
     // 直接用 clientX-rect.left 是屏幕像素：ComfyUI 画布缩放时 DOM overlay 带 transform:scale，
     // 屏幕像素 ≠ CSS 布局像素，圆点会与落笔点差一个 scale 倍（"画的位置与圆点错位"根因）。
     const p = stagePos(e);
+    state.cursorNorm = normPos(e);
     brushCursor.style.left = `${p.x}px`;
     brushCursor.style.top = `${p.y}px`;
   }
@@ -1070,6 +1522,8 @@ function createPreview(node) {
       ? m.pts.length >= 2
       : m.pts.length >= 2 && Math.hypot(m.pts[1][0] - m.pts[0][0], m.pts[1][1] - m.pts[0][1]) > 0.004;
     if (enough && state.marks.length < MAX_MARKS) {
+      // 框/圆/箭头在精修中统一为可编辑 Bezier 状态；旧工作流无 curve 时仍走原路径
+      if (BEZIER_TYPES.includes(m.type)) m.curve = deriveBezier(m.type, m.pts);
       if (m.type === "pen") {
         const a = m.pts[0], b = m.pts[m.pts.length - 1];
         m.closed = Math.hypot(a[0] - b[0], a[1] - b[1]) < WIDTHS[m.w] * 5;
@@ -1085,16 +1539,39 @@ function createPreview(node) {
   viewport.addEventListener("pointerdown", (e) => {
     e.stopPropagation();
     if (!state.image) return;
-    if (e.button === 1 || e.ctrlKey || e.altKey || e.code === "Space") {
-      e.preventDefault(); state.panning = true;
-      state.lastPan = { x: e.clientX, y: e.clientY };
+    // 选中 roto 时：Ctrl/Cmd+Alt 点边线插锚点、Ctrl/Cmd 按锚点拖出羽化（优先于 Ctrl 平移）
+    if (state.tool === "select" && (e.ctrlKey || e.metaKey) && e.button === 0 && state.selected >= 0) {
+      if (roto.ctrlDown(e)) { e.preventDefault(); return; }
+    }
+    // Ctrl 点中公共操作器时不再拦截为平移视图（走与 H_Transform 一致的轴心拖动）
+    let ctrlOnGizmo = false;
+    if (state.tool === "select" && (e.ctrlKey || e.metaKey) && e.button === 0 && state.selected >= 0 && state.marks[state.selected]) {
+      const iw = state.image?.naturalWidth || 1, ih = state.image?.naturalHeight || 1;
+      const sp = stagePos(e), tol = 9 * uiScale();
+      ctrlOnGizmo = !!hitGizmoHandle(transformMap(state.marks[state.selected], iw, ih), sp.x, sp.y, tol, true);
+    }
+    if (isPanStart(e, { space: e.code === "Space", alt: e.altKey, ctrl: e.ctrlKey && !ctrlOnGizmo && state.tool !== "clone" })) {
+      e.preventDefault(); beginPan(state, e);
       viewport.setPointerCapture?.(e.pointerId);
+      return;
+    }
+    if (e.button === 2) {
+      if (state.tool === "roto" && state.rotoPath) { e.preventDefault(); roto.closeDraft(); }
       return;
     }
     if (e.button !== 0) return;
     e.preventDefault();
     // Shift + 左键水平拖动调画笔大小：向左缩小、向右放大，优先级高于落笔与标注。
-    if (e.shiftKey || state.shift) {
+    if ((e.shiftKey || state.shift) && state.tool !== "roto") {
+      // Nuke Ctrl/Cmd+Shift+拖动：起点锚定目标、指针为源（优先于 Shift 调笔刷大小）
+      if (state.tool === "clone" && (e.ctrlKey || e.metaKey)) {
+        const a = normPos(e);
+        state.cloneSetting = { mode: "target", anchor: a, cursor: [a[0], a[1]] };
+        viewport.setPointerCapture?.(e.pointerId);
+        draw();
+        return;
+      }
+      if (state.marks[state.selected]) pushUndo();
       state.brushDrag = { base: state.brushSize, startX: e.clientX };
       viewport.setPointerCapture?.(e.pointerId);
       updateBrushCursor();
@@ -1102,18 +1579,34 @@ function createPreview(node) {
       return;
     }
     const p = normPos(e);
+    // Nuke Ctrl/Cmd+拖动：起点锚定源、指针为目标，松开即确定克隆偏移
+    if (state.tool === "clone" && (e.ctrlKey || e.metaKey)) {
+      state.cloneSetting = { mode: "source", anchor: p, cursor: [p[0], p[1]] };
+      viewport.setPointerCapture?.(e.pointerId);
+      draw();
+      return;
+    }
+    // 手绘 Bezier roto：点击落锚点、按住拖出切线柄；点首点 / 双击 / Enter / 右键闭合，Esc 取消
+    if (state.tool === "roto") { if (roto.draftDown(e, e.pointerId)) return; }
     // 选择/变换工具：命中已有标注 -> 选中并起变换；点空白 -> 取消选中。
     if (state.tool === "select") {
       const sp = stagePos(e);
+      sp.ctrlKey = !!(e.ctrlKey || e.metaKey);
       const hit = hitSelect(sp);
       if (!hit) { state.selected = -1; renderList(); draw(); return; }
       state.selected = hit.index; renderList();
+      if (hit.bezier) {
+        startBezierDrag(hit, sp, e.altKey);
+        viewport.setPointerCapture?.(e.pointerId);
+        draw();
+        return;
+      }
       startTransform(hit, sp);
       viewport.setPointerCapture?.(e.pointerId);
       draw();
       return;
     }
-    // 蒙版笔迹工具：自由(画笔) / 橡皮（按当前工具分流，无模式切换）
+    // 蒙版笔迹工具：自由(画笔) / 克隆 / 橡皮（按当前工具分流，无模式切换）
     if (PAINT_TOOL_IDS.has(state.tool)) {
       if (!ensureMaskCanvas()) return;
       pushUndo();
@@ -1124,6 +1617,9 @@ function createPreview(node) {
         tool: state.tool, color: state.color, size: state.brushSize,
         hardness: state.hardness, pts: [[p[0], p[1]]],
       };
+      if (state.tool === "clone") {
+        state.currentStroke.offset = [...(state.cloneOffset || [0, 0])];
+      }
       paintAt(p, state.currentStroke);
       viewport.setPointerCapture?.(e.pointerId);
       return;
@@ -1132,7 +1628,9 @@ function createPreview(node) {
       if (state.marks.length >= MAX_MARKS) { status.textContent = `最多 ${MAX_MARKS} 个标注`; return; }
       // 点一下放置文字标注，内容在下方列表行内直接改（不再依赖独立输入框）
       pushUndo();
-      state.marks.push({ type: "text", color: state.color, w: state.w, pts: [p], text: "文字", note: "" });
+      const textMark = { type: "text", color: state.color, w: state.w, pts: [p], text: "文字", note: "" };
+      textMark.stroke = state.stroke ?? brushStrokeRatio();
+      state.marks.push(textMark);
       state.selected = state.marks.length - 1;
       state.colorCursor = (COLOR_NAMES.indexOf(state.color) + 1) % COLOR_NAMES.length;
       state.color = COLOR_NAMES[state.colorCursor];
@@ -1140,7 +1638,9 @@ function createPreview(node) {
       status.textContent = "文字已放置，在下方行内改内容/提示词";
       return;
     }
-    state.draft = { type: state.tool, color: state.color, w: state.w, pts: [p, p], note: "" };
+    const draft = { type: state.tool, color: state.color, w: state.w, pts: [p, p], note: "" };
+    draft.stroke = state.stroke ?? brushStrokeRatio();
+    state.draft = draft;
     state.drawing = true;
     viewport.setPointerCapture?.(e.pointerId);
   });
@@ -1149,15 +1649,29 @@ function createPreview(node) {
     // 加载时鼠标可能已在画板内（pointerenter 未触发），move 时一并置位以激活光标
     state.cursorInside = true;
     { positionBrushCursor(e); updateBrushCursor(); }
+    // 平移视图优先于任何工具手势（公共 canvas_view 负责）：roto 草稿不能吞掉 pointermove
+    if (panMove(state, e)) { requestDraw(); return; }
+    if (state.cloneSetting) {
+      state.cloneSetting.cursor = normPos(e);
+      requestDraw();
+      return;
+    }
+    if (state.tool === "select" && !state.transform && !state.bezierDrag && state.selected >= 0 && state.marks[state.selected]) {
+      const iw = state.image?.naturalWidth || 1, ih = state.image?.naturalHeight || 1;
+      const sp = stagePos(e), tol = 9 * uiScale();
+      const h = hitGizmoHandle(transformMap(state.marks[state.selected], iw, ih), sp.x, sp.y, tol, !!(e.ctrlKey || e.metaKey));
+      const nextHover = h || "";
+      if (nextHover !== (state.hoverGizmo || "")) { state.hoverGizmo = nextHover; requestDraw(); }
+    }
+    if (state.tool === "clone" && state.cloneOffset) requestDraw();
     if (state.brushDrag) {
       e.preventDefault();
       setBrushSize(brushSizeFromShiftDrag(state.brushDrag.base, e.clientX - state.brushDrag.startX));
       return;
     }
-    if (state.panning && state.lastPan) {
-      state.panX += e.clientX - state.lastPan.x; state.panY += e.clientY - state.lastPan.y;
-      state.lastPan = { x: e.clientX, y: e.clientY }; draw(); return;
-    }
+    if (state.featherDrag) { roto.moveFeather(e); e.preventDefault?.(); return; }
+    if (state.tool === "roto") { if (roto.draftMove(e)) return; }
+    if (state.bezierDrag) { applyBezierDrag(stagePos(e)); return; }
     if (state.transform) { applyTransform(stagePos(e)); return; }
     if (state.paintDrawing && state.paintLast) {
       const p = normPos(e);
@@ -1178,7 +1692,7 @@ function createPreview(node) {
         const last = state.draft.pts[state.draft.pts.length - 1];
         if (Math.hypot(p[0] - last[0], p[1] - last[1]) > 0.003) state.draft.pts.push(p);
       } else state.draft.pts[1] = p;
-      draw();
+      requestDraw();
     }
   });
   function finishPaint() {
@@ -1191,35 +1705,56 @@ function createPreview(node) {
     }
     commit();
   }
+  function finishCloneSetting(e) {
+    if (!state.cloneSetting) return false;
+    const off = cloneOffsetFromSetting(state.cloneSetting);
+    if (off) state.cloneOffset = off;
+    state.cloneSetting = null;
+    try { viewport.releasePointerCapture?.(e?.pointerId); } catch (_) {}
+    draw();
+    return true;
+  }
   viewport.addEventListener("pointerup", (e) => {
     e.stopPropagation();
+    roto.draftUp();
+    if (finishCloneSetting(e)) return;
     if (state.brushDrag) {
       state.brushDrag = null;
       viewport.releasePointerCapture?.(e.pointerId);
       updateBrushCursor(); draw();
       return;
     }
-    if (state.transform) { finishTransform(); state.panning = false; state.lastPan = null; return; }
+    if (state.featherDrag) { roto.endFeather(); return; }
+    if (state.bezierDrag) { finishBezierDrag(); endPan(state); return; }
+    if (state.transform) { finishTransform(); endPan(state); return; }
     finishPaint();
-    finishMark(); state.panning = false; state.lastPan = null;
+    finishMark(); endPan(state);
   });
-  viewport.addEventListener("pointercancel", () => {
+  viewport.addEventListener("pointercancel", (e) => {
+    roto.draftUp();
+    if (finishCloneSetting(e)) return;
     if (state.brushDrag) { state.brushDrag = null; updateBrushCursor(); draw(); return; }
-    if (state.transform) { finishTransform(); state.panning = false; state.lastPan = null; return; }
+    if (state.featherDrag) { roto.endFeather(); return; }
+    if (state.bezierDrag) { finishBezierDrag(); endPan(state); return; }
+    if (state.transform) { finishTransform(); endPan(state); return; }
     finishPaint();
-    finishMark(); state.panning = false; state.lastPan = null;
+    finishMark(); endPan(state);
   });
   viewport.addEventListener("contextmenu", (e) => { e.preventDefault(); e.stopPropagation(); });
+  viewport.addEventListener("dblclick", (e) => {
+    if (state.tool !== "roto" || !state.rotoPath) return;
+    e.preventDefault?.(); e.stopPropagation?.();
+    roto.closeDraft();
+  });
   viewport.addEventListener("wheel", (e) => {
     if (!state.image) return;
     e.preventDefault(); e.stopPropagation();
-    const p = stagePos(e), v = state.view;
-    const sx = (p.x - v.ox) / v.scale, sy = (p.y - v.oy) / v.scale;
-    state.zoom = Math.max(0.1, Math.min(12, state.zoom * (e.deltaY < 0 ? 1.12 : 1 / 1.12)));
-    draw();
-    state.panX = p.x - sx * v.scale - (canvas.width - state.image.naturalWidth * v.scale) / 2;
-    state.panY = p.y - sy * v.scale - (canvas.height - state.image.naturalHeight * v.scale) / 2;
-    draw();
+    const p = stagePos(e);
+    wheelZoomAt(state, e, {
+      x: p.x, y: p.y, cw: canvas.width, ch: canvas.height,
+      iw: state.image.naturalWidth, ih: state.image.naturalHeight,
+      min: 0.1, max: 12, draw,
+    });
   }, { passive: false });
   // 不要在 canvas 上再绑 stopPropagation：canvas 铺满 viewport（inset:0），
   // 点击目标是 canvas，若在这里 stopPropagation 事件就冒泡不到 viewport 的
@@ -1237,6 +1772,7 @@ function createPreview(node) {
     b.addEventListener("click", (e) => {
       e.stopPropagation(); state.tool = b.dataset.tool;
       if (state.tool !== "select") state.transform = null;
+      if (state.tool !== "roto") state.rotoPath = null;
       // 切到蒙版笔迹工具时确保离屏画布就绪
       if (PAINT_TOOL_IDS.has(state.tool)) ensureMaskCanvas();
       markTools(); draw(); updateBrushCursor();
@@ -1249,8 +1785,11 @@ function createPreview(node) {
   }
   for (const b of widthBtns) {
     b.addEventListener("click", (e) => {
-      e.stopPropagation(); state.w = b.dataset.w;
-      // S/M/L/XL 同时设蒙版笔刷像素，并同步下方「画笔」滑杆
+      e.stopPropagation(); state.w = b.dataset.w; state.stroke = null;
+      const sel = state.marks[state.selected];
+      if (sel) { delete sel.stroke; commit(); }
+      if (state.draft) delete state.draft.stroke;
+      // S/M/L/XL 同时设蒙版笔刷像素与下方「画笔」滑杆
       setBrushSize(BRUSH_PRESETS[state.w] ?? state.brushSize);
       markTools(); draw();
     });
@@ -1274,9 +1813,20 @@ function createPreview(node) {
     await new Promise((resolve) => {
       img.onload = () => {
         if (!state.disposed) {
+          // 实时刷新/重跑回传同尺寸图只换像素：保持当前缩放与平移，否则调细节途中一刷新
+          // 就跳回适应视图。仅首次载入或图像尺寸变化时复位视图。
+          const sameSize = !!state.image
+            && state.image.naturalWidth === img.naturalWidth
+            && state.image.naturalHeight === img.naturalHeight;
           state.image = img;
-          state.zoom = 1; state.panX = state.panY = 0;
+          if (!sameSize) { state.zoom = 1; state.panX = state.panY = 0; }
           ensureMaskCanvas();
+          try {
+            if (state.srcCtx && state.srcCanvas) {
+              state.srcCtx.clearRect(0, 0, state.srcCanvas.width, state.srcCanvas.height);
+              state.srcCtx.drawImage(img, 0, 0, state.srcCanvas.width, state.srcCanvas.height);
+            }
+          } catch (_) {}
           // 恢复已保存的笔迹（configure 时 savedPaint 已读入，但画布要等图像尺寸知道后才能建）
           const savedLayer = state.savedPaint?.rgb || state.savedPaint?.mask;
           if (savedLayer && state.maskCanvas && !state.maskRestored) {
@@ -1362,7 +1912,10 @@ function createPreview(node) {
       status: (msg) => { status.textContent = msg; },
     });
   });
-  const onKeyDown = (e) => { if (e.key === "Shift") { state.shift = true; updateBrushCursor(); } };
+  const onKeyDown = (e) => {
+    if (e.key === "Shift") { state.shift = true; updateBrushCursor(); }
+    if (roto.handleKeyDown(e)) return;
+  };
   const onKeyUp = (e) => { if (e.key === "Shift") { state.shift = false; state.brushDrag = null; updateBrushCursor(); } };
   const onBlur = () => { state.shift = false; state.brushDrag = null; updateBrushCursor(); };
   document.addEventListener("keydown", onKeyDown);
@@ -1402,13 +1955,19 @@ function createPreview(node) {
     state.blurRadius = Math.max(0, Math.min(32, Number(src?.blur ?? state.savedPaint?.blur ?? 0) || 0));
     blurSlider.input.value = String(state.blurRadius);
     blurSlider.pv.textContent = String(state.blurRadius);
-    if (state.savedPaint) {
-      state.fillHoles = state.savedPaint.fillHoles === true;
-      fillCheck.checked = state.fillHoles;
-    }
+    // 顶层 fillHoles 与 paint.fillHoles 任一为真即勾选，避免无笔迹时关闭精修后补洞被重置。
+    state.fillHoles = src?.fillHoles === true || state.savedPaint?.fillHoles === true;
+    fillCheck.checked = state.fillHoles;
+  }
+  // roto 描边显示开关（节点级 UI 偏好，存 node.properties，与 SketchState 解耦）
+  function syncRotoStroke(owner) {
+    state.rotoStroke = owner?.properties?.hxdSketchOutline !== false;
+    outlineCheck.checked = state.rotoStroke;
   }
   syncPaintParams(saved);
   state.syncPaintParams = syncPaintParams;
+  syncRotoStroke(node);
+  state.syncRotoStroke = syncRotoStroke;
   state.renderList = renderList; state.renderStrokeList = renderStrokeList;
   state.markTools = markTools; state.commit = commit;
   state.undo = undo; state.redo = redo; state.clearCurrent = clearCurrent; state.draw = draw;
@@ -1420,7 +1979,7 @@ function createPreview(node) {
 /* ---- 注册 ---- */
 installPromptHook();
 app.registerExtension({
-  name: "HXD.SketchCanvas",
+  name: "HXD.HPainter",
   async beforeRegisterNodeDef(nodeType, nodeData) {
     if (nodeData.name !== NODE_TYPE) return;
     injectCSS();
@@ -1447,6 +2006,7 @@ app.registerExtension({
         s.savedPaint = restored.paint || null;
         // 同步内部值与模糊/补洞界面（顶层 blur 优先，老 state 回退 paint.blur）
         s.syncPaintParams(restored);
+        s.syncRotoStroke?.(this);
         if (s.savedPaint) {
           s.maskRestored = false;   // 允许图像加载后重新载入笔迹
         }

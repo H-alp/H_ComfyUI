@@ -5,8 +5,8 @@
 import { app } from "../../scripts/app.js";
 import { applyCurvesToHistogram, createCurveEditor, parseCurvePoints } from "./hxd_shared/curve_editor.mjs?v=20261224c";
 import { histogramFromUrl } from "./hxd_shared/histogram.mjs";
-import { panelOutputFilename, refUrl, resolvePanelSource, watchPanelSource } from "./hxd_shared/panel_source.mjs?v=20261224c";
-import { attachLiveRefresh } from "./hxd_shared/live_refresh.mjs?v=20261224d";
+import { panelOutputFilename, panelSourceUrl, refUrl, resolvePanelSource, watchPanelSource } from "./hxd_shared/panel_source.mjs?v=20261227a";
+import { attachLiveRefresh } from "./hxd_shared/live_refresh.mjs?v=20261227a";
 
 const NODE_TYPE = "H_CurveGrade";
 const CURVE_WIDGET = "hxd_cg_curves";
@@ -32,16 +32,22 @@ function initNode(node) {
   let linkOn = node?.properties?.hxd_cg_link !== false; // 默认开启：master 调整同步到 R/G/B
   let inputHist = null;   // 输入图原始直方图（预测调色后分布的底图）
   let histGen = 0;        // 异步读取代次：旧请求晚到不得覆盖新结果
+  let hasHist = false;    // 是否已经成功画过直方图（未成功时延迟补试）
+  const histRetries = [];
   let live = null;
   let ed = null;
 
   // 从 widget 实时读四条曲线，预测「输入直方图经过当前曲线后的分布」。
-  const predictOutput = () => {
-    if (histSource !== "output" || !inputHist) return;
+  const predictOutput = (gen = null) => {
+    if (typeof gen === "number" && gen !== histGen) return false;
+    if (histSource !== "output" || !inputHist) return false;
     const points = CURVES.map((c) => parseCurvePoints(
       node?.widgets?.find((w) => w.name === c.name)?.value, c.fallback));
     const predicted = applyCurvesToHistogram(inputHist, points);
-    if (predicted) ed?.setHistogram(predicted);
+    if (!predicted) return false;
+    hasHist = true;
+    ed?.setHistogram(predicted);
+    return true;
   };
   ed = createCurveEditor({
     node,
@@ -96,31 +102,46 @@ function initNode(node) {
   // 图源被动接收：输入=处理前输入图；输出=本节点执行后保存的输出图（需执行/实时刷新）。
   // 两者都只读 /view URL，零 POST。每次读取带代次号，只有最新一次的回调能写背景，
   // 避免「切到输出 → 旧输入图请求晚到 → 背景退回输入直方图」。
-  const loadUrl = (url, gen, onData) => {
-    if (!url) return;
-    histogramFromUrl(url).then((d) => {
-      if (gen !== histGen || !d) return;
-      onData?.(d);
-    });
+  const loadUrl = async (url, gen, onData) => {
+    if (!url) return false;
+    const d = await histogramFromUrl(url);
+    if (gen !== histGen || !d?.peak) return false;
+    hasHist = true;
+    onData?.(d);
+    return true;
+  };
+  // 优先直读本节点固定名源图（零 HEAD 探测），失败再沿上游链回溯。
+  const loadInputHist = async (gen, onData) => {
+    const own = node?.id == null ? null : panelSourceUrl(node.id);
+    if (await loadUrl(own, gen, onData)) return true;
+    const url = await resolvePanelSource(node, async () => null, ["image"]);
+    return await loadUrl(url, gen, onData);
   };
   const loadHistogram = async () => {
     const gen = ++histGen;
+    let ok = false;
     try {
       if (histSource === "output") {
         const id = node?.id;
         if (id == null) return;
+        let realShown = false;
         // 先按当前曲线即时预测，不等后端执行；随后读真实输出图覆盖。
-        predictOutput();
-        loadUrl(refUrl({ filename: panelOutputFilename(id), type: "temp" }), gen,
-          (d) => { ed.setHistogram(d); });
-        // 同时取输入图作为预测底图（曲线拖动时即时反馈），只存缓存不画背景。
-        loadUrl(await resolvePanelSource(node, async () => null, ["image"]), gen,
-          (d) => { inputHist = d; });
+        ok = predictOutput();
+        const real = await loadUrl(refUrl({ filename: panelOutputFilename(id), type: "temp" }), gen,
+          (d) => { ed.setHistogram(d); realShown = true; });
+        ok = ok || real;
+        // 同时取输入图作为预测底图：未执行（无真实输出图）时立即用预测值填上背景，
+        // 否则恢复工作流或切到「输出」后会一直空白，直到拖动曲线或执行节点。
+        ok = await loadInputHist(gen, (d) => {
+          inputHist = d;
+          if (!realShown) ok = predictOutput(gen) || ok;
+        }) || ok;
       } else {
-        loadUrl(await resolvePanelSource(node, async () => null, ["image"]), gen,
-          (d) => { inputHist = d; ed.setHistogram(d); });
+        ok = await loadInputHist(gen, (d) => { inputHist = d; ed.setHistogram(d); });
       }
     } catch (_) { /* 图源未就绪时保留现有直方图 */ }
+    // 空结果不得作废旧的成功请求：回退代次，防止并发空回调把已画好的直方图作废。
+    if (!ok && gen === histGen) histGen = gen - 1;
   };
   const unwatch = watchPanelSource(node, () => { void loadHistogram(); }, loadHistogram, ["image"]);
   // 对外暴露：下拉切换与工作流恢复都走同一入口，保证 UI 值与局部源变量一致。
@@ -142,11 +163,15 @@ function initNode(node) {
 
   const origOnRemove = node.onRemove?.bind(node);
   node.onRemove = function (...a) {
+    histRetries.forEach(clearTimeout);
     unwatch?.(); live?.dispose?.(); ed.dispose?.();
     return origOnRemove?.(...a);
   };
 
   void loadHistogram();
+  // 恢复工作流时连线/id/图源可能晚于 onNodeCreated 就位，未画过直方图时补试。
+  histRetries.push(setTimeout(() => { if (!hasHist) void loadHistogram(); }, 700));
+  histRetries.push(setTimeout(() => { if (!hasHist) void loadHistogram(); }, 2200));
   reflow();
 }
 

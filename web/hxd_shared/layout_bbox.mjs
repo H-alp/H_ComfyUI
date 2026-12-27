@@ -292,7 +292,16 @@ export function jsonToBoxes(text, opts = {}) {
     coordSpace = typeof data.bbox_coord_space === "string" ? data.bbox_coord_space.toLowerCase() : "";
     bboxFmt = typeof data.bbox_format === "string" ? data.bbox_format.toLowerCase() : "";
     const key = IMPORT_KEYS.find((k) => Array.isArray(data[k]));
-    if (key) data = data[key];
+    const cd = key === undefined && data.compositional_deconstruction
+      && typeof data.compositional_deconstruction === "object"
+      && !Array.isArray(data.compositional_deconstruction)
+      ? data.compositional_deconstruction : null;
+    if (cd) {
+      // Ideogram 4.6 text_to_image_v1 的框在 compositional_deconstruction.elements 内；
+      // 仅当既有白名单未命中时才解包，MOSS 等格式完全走原路径。
+      const cdKey = IMPORT_KEYS.find((k) => Array.isArray(cd[k]));
+      data = cdKey ? cd[cdKey] : cd;
+    } else if (key) data = data[key];
   }
   if (!Array.isArray(data)) return { boxes: [], warnings: ["未找到框数组（期望数组或 boxes/elements/layout 字段）"] };
 

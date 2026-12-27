@@ -1,26 +1,34 @@
-// H_Merge —— Nuke 风格合成画板：显示 B 背景 + A 前景叠加，前景上叠 H_Painter 风格 9 把手
-// （八向缩放 + 顶边旋转把手），支持移动/缩放/旋转。
+// H_Merge —— Nuke 风格合成画板：显示 B 背景 + A 前景叠加，前景上叠公共 Nuke 圆环操作器
+// （单轴/等比缩放 + 右长臂旋转 + Ctrl 移轴心），支持移动/缩放/旋转。
 // 拖动手柄只做【纯前端】预览（canvas 2D 重绘），松手把 translate/scale/rotate 写回上游
 // H_Transform 的 widget；绝不 POST /prompt、绝不自动重跑上游（用户自己 Run）。
 // H_CornerPin 前景仍走 shared/cornerpin_geom 四角手柄；图源沿用 panel_source 固定名 temp 图。
 import { app } from "../../scripts/app.js";
+import { hxdAttachRefineButton, hxdSaveWidget } from "./hxd_shared/refine_core.mjs?v=20261227a";
 import { api } from "../../scripts/api.js";
 import {
   panelSourceUrl, refUrl, watchPanelSource, scheduleRefresh, runWorkflowOnce,
-} from "./hxd_shared/panel_source.mjs?v=20261224c";
+} from "./hxd_shared/panel_source.mjs?v=20261227a";
 import {
-  HANDLE, HANDLE_CURSOR, sourceRect, rectPx, centerOf, centerPlaceRect,
+  HANDLE, rectPx, centerPlaceRect,
 } from "./hxd_shared/transform_geom.mjs";
+import {
+  GIZMO_CURSOR, pivotOf, gizmoCenterOf, handlesFromPivot, hitGizmoHandle, pointInGizmoBox,
+  computeGizmoDrag, cleanGizmoValues, drawGizmoHandles,
+  modelFromWidgets, buildFormatMatrix, invertAffine, cornersFormat, mapLocalPoint,
+  boxHandlesFromQuad, hitBoxHandle, computeBoxDrag,
+} from "./hxd_shared/transform_gizmo.mjs?v=20261227a";
 import {
   srcQuad as cpSrcQuad, targetQuad as cpTargetQuad, hitCorner as cpHitCorner,
   dragCorner as cpDragCorner, quadPx as cpQuadPx, toQuadSpace as cpToQuadSpace,
   quadToWidgets as cpQuadToWidgets, resetWidgets as cpResetWidgets, CORNER_IDS,
 } from "./hxd_shared/cornerpin_geom.mjs";
 import { hxdAdvancedToggleHidden } from "./hxd_shared/advanced_toggle.mjs";
-import { activateLiveRefresh, installLiveRefreshExitHooks, registerLiveRefreshController } from "./hxd_shared/live_refresh.mjs?v=20261224d";
+import { activateLiveRefresh, installLiveRefreshExitHooks, registerLiveRefreshController } from "./hxd_shared/live_refresh.mjs?v=20261227a";
 
 const CLASS = "H_Merge";
 const TRANSFORM_CLASS = "H_Transform";
+const TEXT_CLASS = "H_Text";
 const CORNERPIN_CLASS = "H_CornerPin";
 const CP_WIDGETS = ["tl_x", "tl_y", "tr_x", "tr_y", "br_x", "br_y", "bl_x", "bl_y"];
 const W = "hxd_merge_editor";
@@ -36,6 +44,39 @@ const SIZE_CLOSED = [300, 160];
 /** 纯函数：画板的 hidden 映射（折叠→隐藏）。可离线测试。 */
 export function hxdMergeAdvancedHidden(expanded) {
   return hxdAdvancedToggleHidden([W], expanded);
+}
+
+/* ---- 视图缩放 / 平移（纯函数，可离线测试） ---- */
+export const VIEW_MIN_ZOOM = 0.1;
+export const VIEW_MAX_ZOOM = 16;
+export function clampViewZoom(z) {
+  const n = Number(z);
+  return Math.max(VIEW_MIN_ZOOM, Math.min(VIEW_MAX_ZOOM, Number.isFinite(n) ? n : 1));
+}
+/** 适应窗口矩形按视图缩放/平移换算成画布像素矩形（zoom=1/pan=0 时与 fitRect 逐值相同）。 */
+export function viewRectAt(fit, cw, ch, zoom = 1, panX = 0, panY = 0) {
+  const z = clampViewZoom(zoom);
+  const w = fit.w * z, h = fit.h * z;
+  return {
+    x: (cw - w) / 2 + (Number(panX) || 0),
+    y: (ch - h) / 2 + (Number(panY) || 0),
+    w, h,
+  };
+}
+/** 以画布像素点 (mx,my) 为锚做滚轮缩放，保持锚点下的图像位置不动。 */
+export function zoomViewAt(view, rect, cw, ch, factor, mx, my) {
+  const old = clampViewZoom(view?.zoom ?? 1);
+  const panX = Number(view?.panX) || 0, panY = Number(view?.panY) || 0;
+  const next = clampViewZoom(old * (Number(factor) || 1));
+  if (!(rect?.w > 0) || next === old) return { zoom: old, panX, panY };
+  const k = next / old;
+  const left = mx - (mx - rect.x) * k;
+  const top = my - (my - rect.y) * k;
+  return {
+    zoom: next,
+    panX: left + (rect.w / old) * next / 2 - cw / 2,
+    panY: top + (rect.h / old) * next / 2 - ch / 2,
+  };
 }
 
 const advancedLabel = (expanded) => (expanded ? "高级 ▾" : "高级 ▸");
@@ -86,6 +127,7 @@ const CSS = `
 .hxd-mg-viewport{position:relative;flex:1 1 0px;width:100%;min-height:180px;box-sizing:border-box;
   overflow:hidden;background:#1b1e24;border:1px solid #59616d;border-radius:4px;touch-action:none;}
 .hxd-mg-viewport canvas{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair;}
+.hxd-mg-side{display:none;}
 `;
 function injectCSS() {
   if (document.getElementById("hxd-merge-css")) return;
@@ -93,8 +135,9 @@ function injectCSS() {
   s.id = "hxd-merge-css"; s.textContent = CSS; document.head.appendChild(s);
 }
 
-/* ---- 上游前景节点定位与参数读写（H_Transform / H_CornerPin） ---- */
-/** A 口的直接上游前景节点，限 H_Transform / H_CornerPin 两类。 */
+/* ---- 上游前景节点定位与参数读写（H_Transform / H_Text / H_CornerPin） ---- */
+/** A 口的直接上游前景节点，限 H_Transform / H_Text / H_CornerPin 三类。
+ *  H_Text 内置与 H_Transform 同名的 translate/scale/rotate widget，故共用 9 把手写回。 */
 function findForegroundNode(node) {
   try {
     const linkId = node.inputs?.find((it) => it.name === "A")?.link;
@@ -103,7 +146,7 @@ function findForegroundNode(node) {
     const up = link ? app.graph?.getNodeById?.(link.origin_id) : null;
     if (!up) return null;
     const cls = up.comfyClass || up.type;
-    return (cls === TRANSFORM_CLASS || cls === CORNERPIN_CLASS) ? up : null;
+    return (cls === TRANSFORM_CLASS || cls === TEXT_CLASS || cls === CORNERPIN_CLASS) ? up : null;
   } catch (_) { return null; }
 }
 const foregroundKind = (node) => {
@@ -112,12 +155,12 @@ const foregroundKind = (node) => {
   const cls = f.comfyClass || f.type;
   return cls === CORNERPIN_CLASS ? "cornerpin" : "transform";
 };
-// 兼容既有路径：Transform 专用定位（ CornerPin 时返回 null）。
+// 兼容既有路径：Transform 专用定位（CornerPin 时返回 null；H_Text 内置变换同样命中）。
 function findTransform(node) {
   const f = findForegroundNode(node);
   if (!f) return null;
   const cls = f.comfyClass || f.type;
-  return cls === TRANSFORM_CLASS ? f : null;
+  return (cls === TRANSFORM_CLASS || cls === TEXT_CLASS) ? f : null;
 }
 
 function widgetValue(node, name) {
@@ -139,148 +182,56 @@ function readTransform(tnode, outW, outH, srcW, srcH) {
   const fh = Math.max(1, hRaw > 0 ? hRaw : (outH > 0 ? outH : 1));
   const sw = Math.max(1, srcW > 0 ? srcW : fw);
   const sh = Math.max(1, srcH > 0 ? srcH : fh);
-  const scale = num("scale", 1), scaleX = num("scale_x", 1), scaleY = num("scale_y", 1);
-  return {
-    fw, fh, sw, sh,
-    tx: num("translate_x", 0), ty: num("translate_y", 0),
-    scale, scaleX, scaleY,                 // 原始三值：总缩放 / 各轴微调（角把手只动 scale）
-    sx: scale * scaleX,                    // 有效总缩放 = scale × scale_x（与后端一致，仅供预览/halfW）
-    sy: scale * scaleY,
-    centerX: num("center_x", -1), centerY: num("center_y", -1),
-    rotate: num("rotate", 0),
-  };
+  // 与 H_Text 精修共用同一模型（含 skew / scale_x·scale_y / 轴心 / 居中留边 ox,oy），
+  // 保证 Merge 画板与精修画布的手柄框、旋转、移动逐像素一致。
+  return modelFromWidgets((n, d) => num(n, d), fw, fh, sw, sh);
 }
 
-/**
- * 写回 H_Transform：
- * - scale = 总缩放（角把手等比写这里），scale_x/scale_y = 各轴微调（边把手写这里）
- * - 有效缩放仍是 scale×scale_x / scale×scale_y（后端语义），职责分离后角等比不再压扁宽高比
- * - translate=tx/ty；rotate（度/逆时针为正）
- * - 兼容旧调用：若只传 sx/sy（无 scaleX/scaleY），沿用旧语义 scale=1、scale_x=sx、scale_y=sy
- */
-function writeTransform(tnode, { tx, ty, sx, sy, rotate, scale, scaleX, scaleY }) {
+/** H_Text 排版框参数（box_width/box_height + 阴影扩边），非 H_Text 返回 null。 */
+function readBoxMetrics(tnode) {
+  if (!tnode) return null;
+  const has = (name) => tnode.widgets?.some((it) => it.name === name);
+  if (!has("box_width") && !has("box_height")) return null;
+  const num = (n, d) => {
+    const v = Number(widgetValue(tnode, n));
+    return Number.isFinite(v) ? v : d;
+  };
+  const bw = num("box_width", 0), bh = num("box_height", 0);
+  const so = num("shadow_opacity", 0), sbl = num("shadow_blur", 0);
+  const sox = num("shadow_offset_x", 0), soy = num("shadow_offset_y", 0);
+  return { bw, bh, extra: so > 0 ? (sbl + Math.max(Math.abs(sox), Math.abs(soy)) + 2) : 0 };
+}
+
+/** 写回 H_Transform / H_Text：
+ *  入参直接使用 widget 同名键（与 cleanGizmoValues 输出、精修编辑器写回同构）：
+ *  translate_x / translate_y / scale / scale_x / scale_y / rotate / center_x / center_y。
+ *  只写有限数值——undefined / NaN 绝不落到 FLOAT widget（否则序列化报「无效值类型」）。 */
+const TRANSFORM_WRITE_KEYS = [
+  "translate_x", "translate_y", "scale", "scale_x", "scale_y", "rotate", "center_x", "center_y",
+];
+function writeTransform(tnode, values = {}) {
   if (!tnode) return;
   const set = (name, value) => {
+    if (!Number.isFinite(value)) return;
     const w = tnode.widgets?.find((it) => it.name === name);
     if (!w) return;
     w.value = value;
     try { w.callback?.(value, undefined, tnode); } catch (_) {}
   };
-  const hasSplit = Number.isFinite(scale) && Number.isFinite(scaleX) && Number.isFinite(scaleY);
   WRITING_TRANSFORM = true;
   try {
-    if (hasSplit) {
-      set("scale", scale);
-      set("scale_x", scaleX);
-      set("scale_y", scaleY);
-    } else {
-      // 旧调用路径（如未传三值的复位）：保持旧行为零回归
-      set("scale", 1);
-      set("scale_x", sx);
-      set("scale_y", sy);
+    for (const name of TRANSFORM_WRITE_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(values, name)) set(name, values[name]);
     }
-    set("translate_x", tx);
-    set("translate_y", ty);
-    // rotate 缺省时不动 widget（CornerPin 复位等旧调用路径不传）
-    if (Number.isFinite(rotate)) set("rotate", rotate);
   } finally { WRITING_TRANSFORM = false; }
   try { tnode.onWidgetChanged?.(); } catch (_) {}
   tnode.setDirtyCanvas?.(true, true);
   try { app.graph?.change?.(); } catch (_) {}
 }
 
-/* ---- H_Painter 风格 9 把手（内联；不新增 mjs 静态导出：旧缓存缺导出会让整块脚本失效） ---- */
-const R9_HANDLES = ["nw", "n", "ne", "e", "se", "s", "sw", "w", "rot"];
-const R9_CURSOR = { ...HANDLE_CURSOR, rot: "grab" };
-
-/**
- * H_Transform 前景四角（format 比例空间）：src 四角绕 center 先缩放、再旋转、再平移。
- * 与后端 h_transform.build_matrix 同序（S→R→T，无 skew）：rotate 单位【度】、逆时针为正；
- * ty 向上为正（画布 y 向下故取负）。后端 r=[[c,sn],[-sn,c]] -> x'=c*dx+sn*dy, y'=-sn*dx+c*dy。
- */
-function hxdQuad(src, cx, cy, sx, sy, tx, ty, rotate, fw, fh) {
-  if (!src || !(src.w > 0) || !(src.h > 0) || !(fw > 0) || !(fh > 0)) return [];
-  const rad = (Number(rotate) || 0) * Math.PI / 180;
-  const c = Math.cos(rad), s = Math.sin(rad);
-  const corners = [
-    [src.x, src.y], [src.x + src.w, src.y],
-    [src.x + src.w, src.y + src.h], [src.x, src.y + src.h],
-  ];
-  return corners.map(([x, y]) => {
-    const dx = (x - cx) * sx, dy = (y - cy) * sy;
-    return [cx + dx * c + dy * s + (Number(tx) || 0) / fw,
-            cy - dx * s + dy * c - (Number(ty) || 0) / fh];
-  });
-}
-
-/** 9 把手屏幕位置：四角 bbox 的 8 点 + 顶边上方 22px 旋转把手（照 H_Painter）。 */
-function hxdHandles9(cornersPx) {
-  if (!cornersPx || cornersPx.length < 4) return null;
-  const xs = cornersPx.map((p) => p[0]), ys = cornersPx.map((p) => p[1]);
-  const x0 = Math.min(...xs), x1 = Math.max(...xs);
-  const y0 = Math.min(...ys), y1 = Math.max(...ys);
-  const mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
-  return {
-    nw: [x0, y0], n: [mx, y0], ne: [x1, y0], e: [x1, my], se: [x1, y1],
-    s: [mx, y1], sw: [x0, y1], w: [x0, my], rot: [mx, y0 - 22],
-    box: { x0, y0, x1, y1, mx, my },
-  };
-}
-
-/** 命中把手（与 H_Painter 同序：旋转把手也在列表内）。 */
-function hxdHitHandle(map, px, radius) {
-  if (!map) return null;
-  for (const name of R9_HANDLES) {
-    const h = map[name];
-    if (h && Math.hypot(px[0] - h[0], px[1] - h[1]) <= radius) return name;
-  }
-  return null;
-}
-
-/** 屏幕位移反旋到 H_Transform 局部坐标：R^-1=[[c,-s],[s,c]]。 */
-function hxdUnrotate(dx, dy, rotateDeg) {
-  const rad = (Number(rotateDeg) || 0) * Math.PI / 180;
-  const c = Math.cos(rad), s = Math.sin(rad);
-  return [dx * c - dy * s, dx * s + dy * c];
-}
-
-/** 把手方向反旋到局部坐标（缩放用）：e/w 只影响 x，n/s 只影响 y；角把手两轴都动。 */
-function hxdHandleLocalDir(handle, rotateDeg) {
-  let dx = 0, dy = 0;
-  if (handle.includes("e")) dx += 1;
-  if (handle.includes("w")) dx -= 1;
-  if (handle.includes("s")) dy += 1;
-  if (handle.includes("n")) dy -= 1;
-  return dx || dy ? hxdUnrotate(dx, dy, rotateDeg) : [0, 0];
-}
-
-/**
- * 相对缩放因子 [kx,ky]：角把手（nw/ne/sw/se）恒等比——取 kx/ky 中偏离 1 更大的一轴统一；
- * 调用方把该等比因子写进【总 scale】，而非写进 scale_x/scale_y（那样会把两者拉平、压扁宽高比）。
- * 边把手（n/s/e/w）只动单边，维持自由缩放。锚点由 H_Transform.center_x/y 决定，此处不动。
- */
-function hxdScaleFactors(handle, lx, ly, dir, halfW, halfH) {
-  let kx = 1, ky = 1;
-  if (dir[0]) kx = Math.max(0.05, 1 + lx * dir[0] / halfW);
-  if (dir[1]) ky = Math.max(0.05, 1 + ly * dir[1] / halfH);
-  if (handle === "e" || handle === "w") ky = 1;
-  else if (handle === "n" || handle === "s") kx = 1;
-  else if (handle === "nw" || handle === "ne" || handle === "sw" || handle === "se") {
-    const k = Math.abs(kx - 1) >= Math.abs(ky - 1) ? kx : ky;
-    kx = ky = k;
-  }
-  return [kx, ky];
-}
-
-/** 旋转拖动的度增量：屏幕顺时针为正 → H_Transform 逆时针为正，故反号；弧度转度。 */
-function hxdRotateDelta(startMouse, mouse, centerPx, startRotate) {
-  const a0 = Math.atan2(startMouse[1] - centerPx[1], startMouse[0] - centerPx[0]);
-  const a1 = Math.atan2(mouse[1] - centerPx[1], mouse[0] - centerPx[0]);
-  let d = a1 - a0;
-  while (d > Math.PI) d -= 2 * Math.PI;
-  while (d < -Math.PI) d += 2 * Math.PI;
-  return Math.max(-360, Math.min(360, (Number(startRotate) || 0) - d * 180 / Math.PI));
-}
+/* ---- H_Transform 前景四角几何 ----
+ * 统一复用 hxd_shared/transform_gizmo.mjs 的 modelFromWidgets / buildFormatMatrix /
+ * cornersFormat（与 H_Text 精修编辑器同一套矩阵与采样语义），不再在本文件另算一套。 */
 
 /** 读上游 H_CornerPin：返回 format 尺寸 + 源四角 + 目标四角（format 比例）。 */
 function readCornerPin(cnode, outW, outH, srcW, srcH) {
@@ -323,6 +274,7 @@ function writeCornerPin(cnode, values8) {
 const TRANSFORM_WATCHERS = new WeakMap();
 const WATCH_WIDGETS = ["translate_x", "translate_y", "scale", "scale_x", "scale_y",
   "center_x", "center_y", "width", "height", "rotate", "skew_x", "skew_y",
+  "box_width", "box_height",
   "tl_x", "tl_y", "tr_x", "tr_y", "br_x", "br_y", "bl_x", "bl_y"];
 let WRITING_TRANSFORM = false; // 自己写 widget 时不触发反馈，避免多次重绘/重复排队
 
@@ -355,20 +307,18 @@ function bindTransformFeedback(tnode, onChange) {
 const FORMAT_AUTO_KEY = "hxdMergeFormatAuto"; // node.properties：记录上次自动写的 format，用于区分手动值
 
 /**
- * format 自动匹配画布 = 逐边 max(A 源图, B)：
- *   fw = max(sw, bw), fh = max(sh, bh)
- * A 源图(sw/sh)与 B(bw/bh)都完整容纳、谁都不裁——H_Transform 的 paste_centered
- * 会把源图贴进 format 画布，format 小于源图就会把 A 裁掉（A>B 被裁的根因）。
- * 与 H_Merge 后端画幅规则（A 任一维>B → 画幅=A）方向一致：format 够大，A 原生不裁，
- * 较小的一方居中留空。translate 仍在这个统一画布坐标系里生效。
+ * format 自动匹配 B 画布：fw = bw, fh = bh。
+ * H_Merge 的输出画幅恒以 B（背景）为基础，A 只是前景贴在 B 上面；
+ * 前景 format 与 B 一致时，translate 的像素坐标与 B 画布逐像素对齐，不会因
+ * paste_centered 居中偏移后再被裁切。
  *
  * 手动值尊重：只有 width/height 仍为 0，或与上次【自动写入值】完全一致（说明没被
- * 用户改过）时才覆盖；用户在 H_Transform 面板自己填了别的值则永久尊重，不再自动写。
- * 两个尺寸任一未到位都返回 false，等另一个回调凑齐再算。
+ * 用户改过）时才覆盖；用户在 H_Transform / H_Text 面板自己填了别的值则永久尊重。
+ * B 尺寸未到位返回 false，等 loadSized 回调到位再算。
  * 返回是否写入。
  */
 function matchFormatToCanvas(tnode, sw, sh, bw, bh) {
-  if (!tnode || !(sw > 0) || !(sh > 0) || !(bw > 0) || !(bh > 0)) return false;
+  if (!tnode || !(bw > 0) || !(bh > 0)) return false;
   const num = (n) => Number(widgetValue(tnode, n));
   const wRaw = num("width"), hRaw = num("height");
   const auto = tnode.properties?.[FORMAT_AUTO_KEY];
@@ -376,7 +326,7 @@ function matchFormatToCanvas(tnode, sw, sh, bw, bh) {
   const notTaken = ((wRaw <= 0) && (hRaw <= 0)) ||
     (auto && wRaw === auto.w && hRaw === auto.h);
   if (!notTaken) return false;
-  const fw = Math.max(sw, bw), fh = Math.max(sh, bh);
+  const fw = bw, fh = bh;
   if (wRaw === fw && hRaw === fh) return false;
   const set = (name, value) => {
     const w = tnode.widgets?.find((it) => it.name === name);
@@ -406,14 +356,32 @@ function createEditor(node) {
   const status = document.createElement("span"); status.className = "hxd-mg-status";
   const fitBtn = document.createElement("button"); fitBtn.type = "button"; fitBtn.textContent = "复位";
   fitBtn.title = "把上游 H_Transform 的平移/缩放复位为初始值";
+  const viewFitBtn = document.createElement("button"); viewFitBtn.type = "button"; viewFitBtn.textContent = "适应视图";
+  viewFitBtn.title = "重置画布缩放与平移（不改前景参数）；滚轮缩放，空格/中键拖动平移";
   const reloadBtn = document.createElement("button"); reloadBtn.type = "button"; reloadBtn.textContent = "刷新图源";
   reloadBtn.title = "只重新读取已存在的 B 背景与 A 源图，不重跑上游（改了上游参数请用「重新加载」）";
   const runBtn = document.createElement("button"); runBtn.type = "button"; runBtn.textContent = "重新加载";
   runBtn.title = "局部重跑本合成链，让上游 H_Transform 的新参数生效并刷新图源";
   const liveBtn = document.createElement("button"); liveBtn.type = "button"; liveBtn.textContent = "实时刷新";
   liveBtn.title = "开：每次拖动/复位写回参数后自动局部重跑出图（仅本链、非全局）；关：只做前端预览、不排队";
-  bar.append(fitBtn, reloadBtn, runBtn, liveBtn, Object.assign(document.createElement("span"), { className: "hxd-mg-sep" }), status);
-  root.append(bar, viewport);
+  bar.append(fitBtn, viewFitBtn, reloadBtn, runBtn, liveBtn, Object.assign(document.createElement("span"), { className: "hxd-mg-sep" }), status);
+  hxdAttachRefineButton(bar, runBtn, node);
+  const side = document.createElement("div"); side.className = "hxd-mg-side";
+  side.innerHTML = `
+    <div class="hxd-mg-side-title">合成信息</div>
+    <div class="hxd-mg-row"><span>前景</span><b data-k="kind">—</b></div>
+    <div class="hxd-mg-row"><span>format</span><b data-k="format">—</b></div>
+    <div class="hxd-mg-row"><span>源 A</span><b data-k="src">—</b></div>
+    <div class="hxd-mg-row"><span>背景 B</span><b data-k="canvas">—</b></div>
+    <div class="hxd-mg-row"><span>平移</span><b data-k="translate">—</b></div>
+    <div class="hxd-mg-row"><span>缩放</span><b data-k="scale">—</b></div>
+    <div class="hxd-mg-row"><span>旋转</span><b data-k="rotate">—</b></div>
+    <div class="hxd-mg-note">滚轮缩放 · 空格或中键拖动平移 · 拖手柄写回上游（全屏精修右侧显示）</div>`;
+  const sideEls = {};
+  for (const k of ["kind", "format", "src", "canvas", "translate", "scale", "rotate"]) {
+    sideEls[k] = side.querySelector(`[data-k="${k}"]`);
+  }
+  root.append(bar, viewport, side);
 
   const domWidget = node.addDOMWidget(W, WTYPE, root, {
     serialize: false, hideOnZoom: false, getMinHeight: () => 300,
@@ -437,6 +405,10 @@ function createEditor(node) {
     node, root, viewport, canvas, ctx, widget: domWidget, status,
     imgB: null, imgA: null, imgSrcA: null, iw: 0, ih: 0, sw: 0, sh: 0, bw: 0, bh: 0,
     rectInfo: null, aBox: { x: 0, y: 0, w: 1, h: 1 }, drag: null, disposed: false, showA: true,
+    view: { zoom: 1, panX: 0, panY: 0 }, // 画布视图（滚轮缩放 / 空格或中键平移）；zoom=1 即适应窗口
+    panDrag: null, space: false, inside: false, cursor: "crosshair", onZoom: null,
+    hoverBox: "", // 鼠标悬停在 H_Text 排版框把手时的把手名
+    onUpstreamChange: null, // 精修窗口右侧上游参数表单：canvas 拖手柄写回上游后刷新表单显示
     autoRun: false, // 实时刷新为会话内开关：默认关，重开工作流不恢复
     autoTimer: null, // 防抖：一次拖拽只触发一次局部重跑
     feedbackTnode: null, unbindFeedback: null, writingTransform: false, // 参数反馈订阅 / 写回防抖
@@ -454,6 +426,28 @@ function createEditor(node) {
     const cls = f.comfyClass || f.type;
     if (cls === CORNERPIN_CLASS) return readCornerPin(f, state.iw, state.ih, state.sw, state.sh);
     return readTransform(f, state.iw, state.ih, state.sw, state.sh);
+  }
+
+  // H_Text 排版框（box_width/box_height + 阴影扩边）的 format 四角 → 画布像素。
+  // 与 H_Text 精修编辑器 boxQuad 同一套语义：buildFormatMatrix + mapLocalPoint(m.ox,m.oy)。
+  function boxQuadPx(m, tnode, draft) {
+    const bm = readBoxMetrics(tnode);
+    if (!bm || !m) return null;
+    const a = state.aBox, r = state.rectInfo;
+    if (!a || !r || !(r.w > 0) || !(a.w > 0)) return null;
+    const eff = draft ? { ...m, ...draft } : m;
+    const M = buildFormatMatrix(eff, m.fw, m.fh);
+    const cw = draft?.boxW !== undefined ? draft.boxW : bm.bw;
+    const ch = draft?.boxH !== undefined ? draft.boxH : bm.bh;
+    const lw = cw > 0 ? cw : Math.max(1, m.sw - 2 * bm.extra);
+    const lh = ch > 0 ? ch : Math.max(1, m.sh - 2 * bm.extra);
+    const ab = rectPx(a, r);
+    const local = [[bm.extra, bm.extra], [bm.extra + lw, bm.extra],
+      [bm.extra + lw, bm.extra + lh], [bm.extra, bm.extra + lh]];
+    return local.map(([u, v]) => {
+      const [fx, fy] = mapLocalPoint(M, m.ox, m.oy, u, v);
+      return [ab.x + (fx / m.fw) * ab.w, ab.y + (fy / m.fh) * ab.h];
+    });
   }
 
   function fitRect(aspect, cw, ch) {
@@ -498,6 +492,76 @@ function createEditor(node) {
     status.textContent = `CornerPin · ${label} · format ${m.fw}×${m.fh} · 顺序 TL→TR→BR→BL 固定`;
   }
 
+  // 光标必须同时写在 viewport 与 canvas 上：canvas 覆盖整个视口且自带 cursor 规则，
+  // 只写父级会被 canvas 的 CSS 吞掉。
+  function setCursor(c) {
+    if (state.cursor === c) return;
+    state.cursor = c;
+    viewport.style.cursor = c;
+    canvas.style.cursor = c;
+  }
+  // 高频交互合并到每帧一次重绘（全屏精修逐事件重绘明显卡顿）。
+  let _drawQueued = false;
+  function requestDraw() {
+    if (state.disposed || _drawQueued) return;
+    _drawQueued = true;
+    const flush = () => { _drawQueued = false; draw(); };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(flush);
+    else flush();
+  }
+  function notifyZoom() {
+    try { state.onZoom?.(state.view.zoom); } catch (_) {}
+  }
+  state.requestDraw = requestDraw; // 精修窗口参数栏写回后只请求重绘，不直接调内部 draw
+  function applyView(v) {
+    state.view.zoom = clampViewZoom(v.zoom);
+    state.view.panX = Number(v.panX) || 0;
+    state.view.panY = Number(v.panY) || 0;
+    notifyZoom();
+    requestDraw();
+  }
+  state.zoomBy = (factor, mx, my) => {
+    const rect = state.rectInfo;
+    if (!rect || !(rect.w > 0)) return;
+    const cw = canvas.width, ch = canvas.height;
+    const px = mx == null ? cw / 2 : mx, py = my == null ? ch / 2 : my;
+    applyView(zoomViewAt(state.view, rect, cw, ch, factor, px, py));
+  };
+  state.fitView = () => {
+    state.view.zoom = 1; state.view.panX = 0; state.view.panY = 0;
+    notifyZoom();
+    draw();
+  };
+  // 关闭全屏精修后还原节点小预览：清掉精修期间的缩放/平移，按还原后的节点尺寸重算画布。
+  state.resetView = () => {
+    state.view.zoom = 1; state.view.panX = 0; state.view.panY = 0;
+    fitCanvas();
+  };
+
+  function updateSide(m, dr) {
+    if (!sideEls.kind) return;
+    const fKind = foregroundKind(node);
+    sideEls.kind.textContent = m
+      ? (fKind === "cornerpin" ? "H_CornerPin" : "H_Transform / H_Text")
+      : "未接前景";
+    if (!m) {
+      for (const k of ["format", "src", "canvas", "translate", "scale", "rotate"]) sideEls[k].textContent = "—";
+      return;
+    }
+    sideEls.format.textContent = `${m.fw} × ${m.fh}`;
+    sideEls.src.textContent = (m.sw > 0 && m.sh > 0) ? `${m.sw} × ${m.sh}` : "—";
+    sideEls.canvas.textContent = (state.bw > 0 && state.bh > 0) ? `${state.bw} × ${state.bh}` : "—";
+    if (fKind === "cornerpin") {
+      sideEls.translate.textContent = "四角变形";
+      sideEls.scale.textContent = "—";
+      sideEls.rotate.textContent = "—";
+    } else {
+      sideEls.translate.textContent = `${(dr ? dr.tx : m.tx).toFixed(1)}, ${(dr ? dr.ty : m.ty).toFixed(1)}`;
+      sideEls.scale.textContent = `${(dr ? dr.sx : m.sx).toFixed(3)} × ${(dr ? dr.sy : m.sy).toFixed(3)}`;
+      sideEls.rotate.textContent = `${(dr ? dr.rotate : m.rotate).toFixed(1)}°`;
+    }
+  }
+
   function draw() {
     if (state.disposed) return;
     const cw = canvas.width, ch = canvas.height;
@@ -505,8 +569,10 @@ function createEditor(node) {
     const m = meta();
     // 画布比例以 B（背景，决定输出 format）为准；B 没到时退回 A 的 format。
     const bAspect = (state.bw > 0 && state.bh > 0) ? state.bw / state.bh : (m ? m.fw / m.fh : 1);
-    const rect = fitRect(bAspect, cw, ch);
+    const fit = fitRect(bAspect, cw, ch);
+    const rect = viewRectAt(fit, cw, ch, state.view.zoom, state.view.panX, state.view.panY);
     state.rectInfo = rect;
+    notifyZoom();
     if (!rect.w || !rect.h) return;
     // 背景 B：按画布画满（此时 rect 已按 B 比例，不再拉伸）。
     ctx.fillStyle = "#23272e"; ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
@@ -535,52 +601,65 @@ function createEditor(node) {
     ctx.strokeStyle = "rgba(255,255,255,0.25)"; ctx.lineWidth = 1;
     ctx.strokeRect(Math.round(rect.x) + 0.5, Math.round(rect.y) + 0.5, Math.round(rect.w) - 1, Math.round(rect.h) - 1);
 
-    if (!m) { status.textContent = "请把 A 接入 H_Transform / H_CornerPin 输出"; return; }
+    if (!m) { updateSide(null, null); status.textContent = "请把 A 接入 H_Transform / H_CornerPin 输出"; return; }
     const fKind = foregroundKind(node);
     if (fKind === "cornerpin") {
       drawCornerPin(m, rect);
+      updateSide(m, null);
       return;
     }
-    // H_Painter 风格：旋转四边形填充 + 虚线 bbox + 9 把手（含旋转把手）。
+    // 公共几何：modelFromWidgets / buildFormatMatrix / cornersFormat（与 H_Text 精修同源）。
     // 拖动中读 draft 草稿，与 currentOut() 同源，保证预览与命中坐标一致。
-    const src = sourceRect(m.sw, m.sh, m.fw, m.fh);
-    const { cx, cy } = centerOf(m.centerX, m.centerY, m.fw, m.fh);
     const dr = state.drag?.draft;
-    const quad = hxdQuad(src, cx, cy,
-      dr ? dr.sx : m.sx, dr ? dr.sy : m.sy,
-      dr ? dr.tx : m.tx, dr ? dr.ty : m.ty,
-      dr ? dr.rotate : m.rotate, m.fw, m.fh);
+    const eff = dr ? { ...m, ...dr } : m;
     const ab = rectPx(aBox, rect);
-    const cornersPx = quad.map(([x, y]) => [ab.x + x * ab.w, ab.y + y * ab.h]);
-    const map = hxdHandles9(cornersPx);
-    if (map) {
+    const cornersPx = cornersFormat(eff)
+      .map(([x, y]) => [ab.x + (x / m.fw) * ab.w, ab.y + (y / m.fh) * ab.h]);
+    const g = gizmoCenterOf(eff);
+    const map = handlesFromPivot(ab.x + (g.cx / m.fw) * ab.w, ab.y + (g.cy / m.fh) * ab.h);
+    const fnode = transformNode();
+    const boxPts = boxQuadPx(m, fnode, state.drag?.kind === "box" ? dr : null);
+    ctx.save();
+    ctx.beginPath(); ctx.rect(rect.x, rect.y, rect.w, rect.h); ctx.clip();
+    if (cornersPx.length >= 3) {
+      ctx.beginPath();
+      ctx.moveTo(cornersPx[0][0], cornersPx[0][1]);
+      for (let i = 1; i < cornersPx.length; i++) ctx.lineTo(cornersPx[i][0], cornersPx[i][1]);
+      ctx.closePath();
+      ctx.fillStyle = "rgba(11,140,233,0.12)"; ctx.fill();
+      ctx.strokeStyle = "#0b8ce9"; ctx.lineWidth = 2; ctx.stroke();
+    }
+    // H_Text 排版框（box_width/box_height，决定换行与对齐范围）：与精修画布同式虚线框 + 三个把手
+    let boxTag = "";
+    if (boxPts) {
+      const bm = readBoxMetrics(fnode);
+      const autoBox = !(bm && (bm.bw > 0 || bm.bh > 0));
+      const bhMap = boxHandlesFromQuad(boxPts);
+      const activeBox = state.drag?.kind === "box" ? state.drag.handle : state.hoverBox;
       ctx.save();
-      ctx.beginPath(); ctx.rect(rect.x, rect.y, rect.w, rect.h); ctx.clip();
-      if (cornersPx.length >= 3) {
-        ctx.beginPath();
-        ctx.moveTo(cornersPx[0][0], cornersPx[0][1]);
-        for (let i = 1; i < cornersPx.length; i++) ctx.lineTo(cornersPx[i][0], cornersPx[i][1]);
-        ctx.closePath();
-        ctx.fillStyle = "rgba(11,140,233,0.12)"; ctx.fill();
-        ctx.strokeStyle = "#0b8ce9"; ctx.lineWidth = 2; ctx.stroke();
-      }
-      const b = map.box;
-      ctx.setLineDash([5, 3]); ctx.lineWidth = 1.5;
-      ctx.strokeRect(b.x0 - 6, b.y0 - 6, b.x1 - b.x0 + 12, b.y1 - b.y0 + 12);
-      ctx.setLineDash([]);
-      ctx.beginPath(); ctx.moveTo(b.mx, b.y0 - 6); ctx.lineTo(map.rot[0], map.rot[1]);
-      ctx.strokeStyle = "#ffd21a"; ctx.stroke();
-      for (const name of R9_HANDLES) {
-        const h = map[name];
-        ctx.beginPath(); ctx.arc(h[0], h[1], name === "rot" ? 5 : 4, 0, Math.PI * 2);
-        ctx.fillStyle = name === "rot" ? "#ffd21a" : "#fff";
-        ctx.strokeStyle = "#0b8ce9"; ctx.lineWidth = 1;
-        ctx.fill(); ctx.stroke();
+      ctx.setLineDash([5, 4]);
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      boxPts.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
+      ctx.closePath();
+      ctx.strokeStyle = "rgba(8,10,16,.8)"; ctx.lineWidth = 3.4; ctx.stroke();
+      ctx.strokeStyle = "#0b8ce9"; ctx.globalAlpha = autoBox ? 0.55 : 0.95; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.globalAlpha = 1; ctx.setLineDash([]);
+      for (const name of ["boxE", "boxS", "boxSE"]) {
+        const [hx, hy] = bhMap[name], hi = activeBox === name;
+        ctx.fillStyle = hi ? "#cfe8ff" : "#0b8ce9";
+        ctx.strokeStyle = "rgba(8,10,16,.92)"; ctx.lineWidth = 1.6;
+        ctx.fillRect(hx - 4, hy - 4, 8, 8);
+        ctx.strokeRect(hx - 4, hy - 4, 8, 8);
       }
       ctx.restore();
+      if (bm) boxTag = ` · 框 ${bm.bw > 0 ? bm.bw : "自动"}×${bm.bh > 0 ? bm.bh : "自动"}`;
     }
+    drawGizmoHandles(ctx, map, { active: state.drag?.mode, hover: state.hoverGizmo });
+    ctx.restore();
+    updateSide(m, dr || null);
     status.textContent = `format ${m.fw}×${m.fh} · A ${m.sw}×${m.sh} · B ${state.bw}×${state.bh}` +
-      ` · s ${m.sx.toFixed(2)}/${m.sy.toFixed(2)} · r ${(dr ? dr.rotate : m.rotate).toFixed(1)}°`;
+      ` · s ${m.sx.toFixed(2)}/${m.sy.toFixed(2)} · r ${(dr ? dr.rotate : m.rotate).toFixed(1)}°${boxTag}`;
   }
 
   function fitCanvas() {
@@ -632,26 +711,25 @@ function createEditor(node) {
       state.unbindFeedback = t ? bindTransformFeedback(t, () => {
         if (state.disposed) return;
         draw();
+        try { state.onUpstreamChange?.(); } catch (_) {}
         if (state.autoRun) requestAutoRun(); // 实时刷新开：面板改参数也触发局部重跑
       }) : null;
     }
 
-    // format 自动匹配：逐边 max(A 源图, B)，谁都不裁（A 比 B 大时被裁的根因）。
-    // A 源图(sw/sh)与 B(bw/bh)是两个异步 loadSized 回调，顺序不定；两者都调用匹配，
-    // 函数内部凑齐四个尺寸才算，避免先到的那个拿到 0 而误判。
+    // format 自动匹配 B 画布：画布恒以 B 为基础，A 只是贴在 B 上面。
     const tryMatchFormat = (msg) => {
       if (matchFormatToCanvas(transformNode(), state.sw, state.sh, state.bw, state.bh)) {
-        status.textContent = msg || `format 已匹配 max(A,B) ${Math.max(state.sw, state.bw)}×${Math.max(state.sh, state.bh)}`;
+        status.textContent = msg || `format 已匹配 B 画布 ${state.bw}×${state.bh}`;
       }
     };
-    // B 背景：本节点执行时存的固定名源图；真实宽高比决定 B 侧尺寸。
+    // B 背景：本节点执行时存的固定名源图；真实宽高决定输出画布与前景 format。
     loadSized(panelSourceUrl(ownId), "imgB", "bw", "bh", () => tryMatchFormat());
-    // A 前景：上游 H_Transform 的输出图（format 尺寸，最近一次 Run 的合成预览）
+    // A 前景：上游 H_Transform / H_Text 的输出图（format 尺寸，最近一次 Run 的合成预览）
     if (t && t.id != null) {
       const tid = String(t.id);
       loadSized(refUrl({ filename: `hxd_panel_out_${tid}.png`, type: "temp" }), "imgA", "iw", "ih");
-      // A 源图（H_Transform 输入）真实尺寸 → sourceRect 的 sw/sh；到位后也尝试匹配 format。
-      loadSized(panelSourceUrl(t.id), "imgSrcA", "sw", "sh", () => tryMatchFormat());
+      // A 源图真实尺寸 → sourceRect 的 sw/sh，供手柄框定位。
+      loadSized(panelSourceUrl(t.id), "imgSrcA", "sw", "sh");
     } else {
       state.imgA = null; state.imgSrcA = null;
     }
@@ -676,6 +754,8 @@ function createEditor(node) {
       });
     }, 260);
   };
+  state.requestAutoRun = requestAutoRun; // 精修窗口参数栏改参数后：仅实时刷新开启时防抖局部重跑
+  state.refreshUpstream = () => state.refresh(); // 上游参数改动后允许手动刷新图源
 
   /* ---- 手柄交互 ---- */
   const toArea = (e) => {
@@ -683,34 +763,44 @@ function createEditor(node) {
     const k = r.width > 0 ? canvas.width / r.width : 1;
     return [(e.clientX - r.left) * k, (e.clientY - r.top) * k];
   };
-  // 当前前景四角 + H_Painter 风格 9 把手（屏幕像素）。拖动中用 draft 草稿预览。
+  // 当前前景四角 + 公共 Nuke 圆环操作器（画布像素）。拖动中用 draft 草稿预览。
   const currentOut = () => {
     const m = meta();
     if (!m) return null;
-    const src = sourceRect(m.sw, m.sh, m.fw, m.fh);
-    const { cx, cy } = centerOf(m.centerX, m.centerY, m.fw, m.fh);
     const dr = state.drag?.draft;
-    const quad = hxdQuad(src, cx, cy,
-      dr ? dr.sx : m.sx, dr ? dr.sy : m.sy,
-      dr ? dr.tx : m.tx, dr ? dr.ty : m.ty,
-      dr ? dr.rotate : m.rotate, m.fw, m.fh);
+    const eff = dr ? { ...m, ...dr } : m;
     const a = state.aBox, r = state.rectInfo;
     if (!a || !r || !(r.w > 0) || !(a.w > 0)) return null;
     const ab = rectPx(a, r);
-    const cornersPx = quad.map(([x, y]) => [ab.x + x * ab.w, ab.y + y * ab.h]);
-    const handles = hxdHandles9(cornersPx);
-    if (!handles) return null;
-    return { quad, cornersPx, handles, src, cx, cy, m, a, r };
+    const cornersPx = cornersFormat(eff)
+      .map(([x, y]) => [ab.x + (x / m.fw) * ab.w, ab.y + (y / m.fh) * ab.h]);
+    const g = gizmoCenterOf(eff);
+    const handles = handlesFromPivot(ab.x + (g.cx / m.fw) * ab.w, ab.y + (g.cy / m.fh) * ab.h);
+    const fnode = transformNode();
+    const boxPts = boxQuadPx(m, fnode, state.drag?.kind === "box" ? dr : null);
+    const box = boxPts ? { pts: boxPts, handles: boxHandlesFromQuad(boxPts), metrics: readBoxMetrics(fnode) } : null;
+    const xs = cornersPx.map((p) => p[0]), ys = cornersPx.map((p) => p[1]);
+    return {
+      cornersPx, handles, cx: g.cx, cy: g.cy, m, a, r, ab, box,
+      textBounds: { box: { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) } },
+    };
   };
   // 旋转轴（H_Transform 的 center）在屏幕像素中的位置
   const centerPxOf = (m) => {
-    const { cx, cy } = centerOf(m.centerX, m.centerY, m.fw, m.fh);
+    const { cx, cy } = gizmoCenterOf(m);
     const a = state.aBox, r = state.rectInfo;
     if (!a || !r) return [0, 0];
     const ab = rectPx(a, r);
-    return [ab.x + cx * ab.w, ab.y + cy * ab.h];
+    return [ab.x + (cx / m.fw) * ab.w, ab.y + (cy / m.fh) * ab.h];
   };
 
+  const finishPan = () => {
+    const d = state.panDrag;
+    if (!d) return;
+    state.panDrag = null;
+    try { viewport.releasePointerCapture(d.pointerId); } catch (_) {}
+    setCursor(state.space ? "grab" : "crosshair");
+  };
   const finish = (keep) => {
     const d = state.drag;
     if (!d) return;
@@ -721,15 +811,33 @@ function createEditor(node) {
       const vals = cpQuadToWidgets(d.target, d.m.fw, d.m.fh);
       writeCornerPin(transformNode(), vals);
       if (d.moved) requestAutoRun(); // 只有真的拖动过才触发实时刷新，单击手柄不算
+    } else if (d.kind === "box") {
+      // H_Text 排版框把手：写回 box_width / box_height（与精修编辑器同一写回路径）
+      const tn = transformNode();
+      if (d.draft.boxW !== undefined) hxdSaveWidget(tn, "box_width", d.draft.boxW);
+      if (d.draft.boxH !== undefined) hxdSaveWidget(tn, "box_height", d.draft.boxH);
+      try { state.onUpstreamChange?.(); } catch (_) {}
+      if (d.moved) requestAutoRun();
     } else {
-      // H_Painter 风格三模式统一在 draft 里算好，松手一次性写回 H_Transform
-      writeTransform(transformNode(), d.draft);
+      // 公共 Nuke 操作器在 draft 里算好，松手一次性按 widget 同名键写回 H_Transform / H_Text
+      writeTransform(transformNode(), cleanGizmoValues(d.draft));
       if (d.moved) requestAutoRun();
     }
     draw();
   };
 
   viewport.addEventListener("pointerdown", (e) => {
+    // 空格 + 左键 / 中键：拖动平移视图（不改前景参数）
+    if (e.button === 1 || (e.button === 0 && state.space)) {
+      e.preventDefault(); e.stopPropagation();
+      state.panDrag = {
+        startX: e.clientX, startY: e.clientY,
+        panX: state.view.panX, panY: state.view.panY, pointerId: e.pointerId,
+      };
+      setCursor("grabbing");
+      try { viewport.setPointerCapture(e.pointerId); } catch (_) {}
+      return;
+    }
     if (e.button !== 0 || state.drag) return;
     const rect = state.rectInfo;
     if (!rect || !rect.w) return;
@@ -753,44 +861,94 @@ function createEditor(node) {
       draw();
       return;
     }
-    const handle = hxdHitHandle(cur.handles, px, GRAB + 2);
-    const b = cur.handles.box;
-    const inBox = px[0] >= b.x0 - 3 && px[0] <= b.x1 + 3 &&
-                  px[1] >= b.y0 - 3 && px[1] <= b.y1 + 3;
-    if (!handle && !inBox) return;
+    const ctrl = !!(e.ctrlKey || e.metaKey);
+    const handle = hitGizmoHandle(cur.handles, px[0], px[1], GRAB + 2, ctrl);
+    const bHandle = cur.box ? hitBoxHandle(cur.box.handles, px[0], px[1], 8) : null;
+    const inText = pointInGizmoBox(cur.textBounds, px[0], px[1], 3);
+    if (!handle && !bHandle && !inText) return;
     try { viewport.setPointerCapture(e.pointerId); } catch (_) {}
     const m = cur.m;
+    const p = pivotOf(m);
     const start = {
       tx: m.tx, ty: m.ty, rotate: m.rotate,
-      scale: m.scale, scaleX: m.scaleX, scaleY: m.scaleY, // 分离三值：角把手只动 scale
-      sx: m.sx, sy: m.sy,                                 // 有效总缩放（预览/halfW 用）
+      scale: m.scale, scaleX: m.scaleX, scaleY: m.scaleY,
+      sx: m.sx, sy: m.sy, centerX: p.cx, centerY: p.cy,
+      skewX: m.skewX, skewY: m.skewY, skewOrder: m.skewOrder,
+      boxW: cur.box ? cur.box.metrics.bw : 0, boxH: cur.box ? cur.box.metrics.bh : 0,
     };
+    if (bHandle && cur.box) {
+      // H_Text 排版框把手：把指针反解到文字层局部坐标，直接改 box_width/box_height
+      const M = buildFormatMatrix(m, m.fw, m.fh);
+      const Mfull = [
+        M[0], M[1], M[0] * m.ox + M[1] * m.oy + M[2],
+        M[3], M[4], M[3] * m.ox + M[4] * m.oy + M[5],
+      ];
+      state.drag = {
+        kind: "box",
+        mode: bHandle === "boxE" ? "boxW" : (bHandle === "boxS" ? "boxH" : "boxWH"),
+        handle: bHandle, startPx: px,
+        invM: invertAffine(Mfull), off: [cur.ab.x, cur.ab.y], vs: Math.max(1e-6, cur.ab.w / m.fw),
+        extra: cur.box.metrics.extra,
+        start, draft: { ...start },
+        moved: false, pointerId: e.pointerId,
+      };
+      state.hoverBox = bHandle;
+      draw();
+      return;
+    }
+    const mode = handle === "pivot" ? "pivot"
+      : (handle === "rot" ? "rotate"
+        : (handle === "n" || handle === "s" ? "scaleY"
+          : (handle === "e" || handle === "w" ? "scaleX"
+            : (handle === "diag" ? "scale" : "move"))));
     state.drag = {
-      kind: "transform",
-      mode: handle === "rot" ? "rotate" : (handle ? "scale" : "move"),
-      handle: handle || null, startPx: px, startMouse: px,
-      centerPx: centerPxOf(m), start, draft: { ...start },
-      src: cur.src, m, moved: false, pointerId: e.pointerId,
+      kind: "transform", mode, handle: handle || "center",
+      startPx: px, startMouse: px, centerPx: centerPxOf(m),
+      viewScale: Math.max(1e-6, cur.ab.w / m.fw),
+      start, draft: { ...start },
+      m, moved: false, pointerId: e.pointerId,
     };
+    state.hoverGizmo = "";
     draw();
   });
   viewport.addEventListener("pointermove", (e) => {
+    // 拖动平移：屏幕位移换算到画布像素（含 DPR/缩放比），直接改 view.pan
+    if (state.panDrag) {
+      const d = state.panDrag;
+      if (e.pointerId !== d.pointerId) return;
+      const r = canvas.getBoundingClientRect();
+      const k = r.width > 0 ? canvas.width / r.width : 1;
+      state.view.panX = d.panX + (e.clientX - d.startX) * k;
+      state.view.panY = d.panY + (e.clientY - d.startY) * k;
+      requestDraw();
+      return;
+    }
     const rect = state.rectInfo;
     if (!rect) return;
     const isCP = foregroundKind(node) === "cornerpin";
     const cur = isCP ? null : currentOut();
     if (!isCP && !cur) return;
     if (!state.drag) {
+      if (state.space) { setCursor("grab"); return; }
       if (isCP) {
         const cp = meta();
         const idx = cp ? cpHitCorner(cpQuadPx(cp.target, state.aBox, rect), toArea(e), GRAB + 3) : -1;
-        viewport.style.cursor = idx >= 0 ? "move" : "crosshair";
+        setCursor(idx >= 0 ? "move" : "crosshair");
       } else {
-        const handle = hxdHitHandle(cur.handles, toArea(e), GRAB + 2);
-        const b = cur.handles.box, q = toArea(e);
-        const inBox = q[0] >= b.x0 - 3 && q[0] <= b.x1 + 3 &&
-                      q[1] >= b.y0 - 3 && q[1] <= b.y1 + 3;
-        viewport.style.cursor = handle ? (R9_CURSOR[handle] || "move") : (inBox ? "move" : "crosshair");
+        const q = toArea(e), ctrl = !!(e.ctrlKey || e.metaKey);
+        const handle = hitGizmoHandle(cur.handles, q[0], q[1], GRAB + 2, ctrl);
+        const bHandle = cur.box ? hitBoxHandle(cur.box.handles, q[0], q[1], 8) : null;
+        const inText = pointInGizmoBox(cur.textBounds, q[0], q[1], 3);
+        const nextHover = handle || "";
+        const nextBoxHover = bHandle || "";
+        if (nextHover !== (state.hoverGizmo || "") || nextBoxHover !== (state.hoverBox || "")) {
+          state.hoverGizmo = nextHover;
+          state.hoverBox = nextBoxHover;
+          requestDraw();
+        }
+        setCursor(handle ? (GIZMO_CURSOR[handle] || "move")
+          : (bHandle ? (GIZMO_CURSOR[bHandle] || "nwse-resize")
+            : (inText ? "move" : "crosshair")));
       }
       return;
     }
@@ -802,56 +960,66 @@ function createEditor(node) {
     if (d.kind === "cornerpin") {
       const p = cpToQuadSpace(px, state.aBox, rect);
       d.target = cpDragCorner(d.target, d.idx, p); // 凸性约束：破坏顺序/自交则拒绝该步
-      draw();
+      requestDraw();
       return;
     }
-    // H_Painter 三模式：屏幕位移 -> format 像素位移，再按模式改草稿参数
-    const dxPx = px[0] - d.startPx[0], dyPx = px[1] - d.startPx[1];
-    const a = state.aBox, fw = d.m.fw, fh = d.m.fh;
-    const fx = dxPx / Math.max(1e-6, rect.w * (a?.w || 1)) * fw;
-    const fy = dyPx / Math.max(1e-6, rect.h * (a?.h || 1)) * fh;
-    if (d.mode === "move") {
-      d.draft.tx = d.start.tx + fx;
-      d.draft.ty = d.start.ty - fy;            // Nuke ty 向上为正
-    } else if (d.mode === "rotate") {
-      d.draft.rotate = hxdRotateDelta(d.startMouse, px, d.centerPx, d.start.rotate);
-    } else {
-      const dir = hxdHandleLocalDir(d.handle, d.start.rotate);
-      const [lx, ly] = hxdUnrotate(fx, fy, d.start.rotate);
-      const halfW = Math.max(1e-6, d.src.w * fw * d.start.sx / 2);
-      const halfH = Math.max(1e-6, d.src.h * fh * d.start.sy / 2);
-      const [kx, ky] = hxdScaleFactors(d.handle, lx, ly, dir, halfW, halfH);
-      const isCorner = d.handle === "nw" || d.handle === "ne" || d.handle === "sw" || d.handle === "se";
-      if (isCorner) {
-        // 角把手等比：因子写进【总 scale】，scale_x/scale_y 原样不动 → 宽高比守恒。
-        d.draft.scale = Math.max(0.001, Math.min(10, d.start.scale * kx));
-        d.draft.scaleX = d.start.scaleX;
-        d.draft.scaleY = d.start.scaleY;
-      } else {
-        // 边把手自由：因子写进对应轴的 scale_x/scale_y，总 scale 不动。
-        d.draft.scale = d.start.scale;
-        d.draft.scaleX = (d.handle === "e" || d.handle === "w")
-          ? Math.max(0.001, Math.min(10, d.start.scaleX * kx)) : d.start.scaleX;
-        d.draft.scaleY = (d.handle === "n" || d.handle === "s")
-          ? Math.max(0.001, Math.min(10, d.start.scaleY * ky)) : d.start.scaleY;
-      }
-      // 预览用的有效总缩放仍 = scale×scale_x / scale×scale_y（与后端一致）
-      d.draft.sx = d.draft.scale * d.draft.scaleX;
-      d.draft.sy = d.draft.scale * d.draft.scaleY;
-    }
-    draw();
+    // 公共 Nuke 操作器 / H_Text 排版框：统一几何与拖拽数学，草稿参数一次算出
+    d.draft = d.kind === "box" ? computeBoxDrag(d, px) : computeGizmoDrag(d, px);
+    requestDraw();
   });
-  viewport.addEventListener("pointerup", (e) => { if (state.drag && e.pointerId === state.drag.pointerId) finish(true); });
-  viewport.addEventListener("pointercancel", () => finish(false));
-  viewport.addEventListener("lostpointercapture", () => finish(true));
+  viewport.addEventListener("pointerup", (e) => {
+    finishPan();
+    if (state.drag && e.pointerId === state.drag.pointerId) finish(true);
+  });
+  viewport.addEventListener("pointercancel", () => { finishPan(); finish(false); });
+  viewport.addEventListener("lostpointercapture", () => finishPan());
+  viewport.addEventListener("pointerenter", () => { state.inside = true; });
+  viewport.addEventListener("pointerleave", () => {
+    state.inside = false;
+    if (!state.panDrag && !state.drag) state.space = false;
+    if (!state.panDrag && !state.drag) setCursor("crosshair");
+  });
   viewport.addEventListener("contextmenu", (e) => { e.preventDefault(); e.stopPropagation(); });
+  // 滚轮缩放：以鼠标位置为锚点（图像在光标下保持不动），范围 10%–1600%
+  viewport.addEventListener("wheel", (e) => {
+    if (!state.rectInfo || !(state.rectInfo.w > 0)) return;
+    e.preventDefault(); e.stopPropagation();
+    const r = canvas.getBoundingClientRect();
+    if (!(r.width > 0 && r.height > 0)) return;
+    const kx = canvas.width / r.width, ky = canvas.height / r.height;
+    const mx = (e.clientX - r.left) * kx, my = (e.clientY - r.top) * ky;
+    const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+    applyView(zoomViewAt(state.view, state.rectInfo, canvas.width, canvas.height, factor, mx, my));
+  }, { passive: false });
+  const isEditableTarget = (t) => {
+    const tag = (t?.tagName || "").toUpperCase();
+    return ["INPUT", "TEXTAREA", "SELECT"].includes(tag) || !!t?.isContentEditable;
+  };
+  const onKeyDown = (e) => {
+    if (e.code === "Space" && state.inside && !isEditableTarget(e.target)) {
+      e.preventDefault();
+      if (!state.space) {
+        state.space = true;
+        if (!state.drag && !state.panDrag) setCursor("grab");
+      }
+    }
+  };
+  const onKeyUp = (e) => {
+    if (e.code !== "Space") return;
+    state.space = false;
+    if (!state.drag && !state.panDrag) setCursor("crosshair");
+  };
+  document.addEventListener("keydown", onKeyDown);
+  document.addEventListener("keyup", onKeyUp);
 
+  viewFitBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+  viewFitBtn.addEventListener("click", (e) => { e.stopPropagation(); state.fitView(); });
   fitBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
   fitBtn.title = "复位前景变换：H_Transform 平移/缩放归零，H_CornerPin 四角跟随源角";
   fitBtn.addEventListener("click", (e) => {
     e.stopPropagation();
     if (foregroundKind(node) === "cornerpin") writeCornerPin(transformNode(), cpResetWidgets());
-    else writeTransform(transformNode(), { tx: 0, ty: 0, scale: 1, scaleX: 1, scaleY: 1, rotate: 0 });
+    else writeTransform(transformNode(), { translate_x: 0, translate_y: 0, scale: 1, scale_x: 1, scale_y: 1, rotate: 0, center_x: -1, center_y: -1 });
     requestAutoRun();
     draw();
   });
@@ -905,6 +1073,10 @@ function createEditor(node) {
   node.onRemoved = ((orig) => function () {
     if (state.disposed) return;
     state.disposed = true; unregisterLive?.(); unwatch?.(); ro?.disconnect();
+    document.removeEventListener("keydown", onKeyDown);
+    document.removeEventListener("keyup", onKeyUp);
+    state.onZoom = null;
+    state.panDrag = null;
     clearTimeout(state.autoTimer); state.autoTimer = null;
     try { state.unbindFeedback?.(); } catch (_) {}
     state.unbindFeedback = null; state.feedbackTnode = null;

@@ -29,7 +29,7 @@ class InpaintCrop:
     def _resolve_panel_mask(path, image):
         """读取画板提交的 mask；空路径/失效/全黑都返回 None（回退上游 MASK）。
 
-        新格式 MaskTemp/<文件> → input/MaskTemp/<文件>（用户指定的缓存位置）；
+        新格式 MaskTemp/<文件> → input/MaskTemp/<文件>（固定蒙版缓存目录）；
         旧格式裸文件名 → temp 根目录，保证已有工作流不失效。
         只允许固定的 MaskTemp 一层子目录或纯 basename，杜绝任意路径读取；
         尺寸与输入图不一致时线性缩放（画板本身基于上游图显示，正常应相等，这只是防御）。

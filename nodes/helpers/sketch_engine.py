@@ -1,7 +1,7 @@
 """Sketch Pixaroma - every decision the node makes, in one pure module.
 
 No torch and no ComfyUI import: plain Python + Pillow + numpy, so all of it is
-testable without a GPU (harness: D:\\Claude Tests\\_sketch_test.py).
+testable without a GPU.
 
 The browser MIRRORS parts of this and the two must never drift
 (js/sketch/core.mjs + js/sketch/draw.mjs):
@@ -25,6 +25,16 @@ from functools import lru_cache
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+try:
+    from .bezier_path import curve_geometry, parse_curve, sample_bezier_with_feather, has_feather
+except ImportError:  # standalone import via importlib.util.spec_from_file_location
+    import os
+    import sys
+    _here = os.path.dirname(os.path.abspath(__file__))
+    if _here not in sys.path:
+        sys.path.insert(0, _here)
+    from bezier_path import curve_geometry, parse_curve, sample_bezier_with_feather, has_feather
+
 # name -> RGB. The NAME is what the prompt says, so it must be a word an edit
 # model understands. MUST match js/sketch/core.mjs.
 COLORS = {
@@ -38,7 +48,10 @@ COLORS = {
 }
 # line width as a fraction of the picture's long side. MUST match core.mjs.
 WIDTHS = {"S": 0.003, "M": 0.010, "L": 0.016, "XL": 0.030}
-TYPES = ("box", "ellipse", "pen", "arrow", "text")
+# continuous stroke width (fraction of the picture's long side), overrides w when present.
+STROKE_MIN = 0.001
+STROKE_MAX = 0.05
+TYPES = ("box", "ellipse", "pen", "arrow", "text", "roto")
 
 # Hard rails. /prompt is unauthenticated, so the hidden state is untrusted
 # input: every list is capped before it is walked.
@@ -137,7 +150,7 @@ def parse_state(raw):
             pts = [q for q in (_point(p) for p in raw_pts[:MAX_POINTS]) if q is not None]
             if len(pts) < (1 if t == "text" else 2):
                 continue
-            if t in ("box", "ellipse", "arrow"):
+            if t in ("box", "ellipse", "arrow", "roto"):
                 pts = pts[:2]
             elif t == "text":
                 pts = pts[:1]
@@ -154,6 +167,35 @@ def parse_state(raw):
             #for a mark that never rotated, even though the key is now present).
             rot = _num(m.get("rot"))
             mark["rot"] = 0.0 if rot is None else max(-2 * math.pi, min(2 * math.pi, rot))
+            # pivot: normalized rotation/scaling pivot, same semantics as
+            # H_Transform's center_x/y; absent -> bbox center (old workflows
+            # stay bit-identical).
+            pv = m.get("pivot")
+            if isinstance(pv, (list, tuple)) and len(pv) >= 2:
+                px, py = _num(pv[0]), _num(pv[1])
+                if px is not None and py is not None:
+                    mark["pivot"] = [max(-2.0, min(3.0, px)), max(-2.0, min(3.0, py))]
+            # stroke: continuous width as a fraction of the long side; overrides w.
+            stroke = _num(m.get("stroke"))
+            if stroke is not None:
+                mark["stroke"] = max(STROKE_MIN, min(STROKE_MAX, stroke))
+            # outline: 描边模式（只画轮廓不填内部，线宽仍按 stroke/w）；缺省 = 填充。
+            if t in ("box", "ellipse", "roto", "pen") and m.get("outline") is True:
+                mark["outline"] = True
+            # opacity: 蒙版/标注不透明度 0..1；缺省或 1 不写入（旧 state 输出不变）。
+            opacity = _num(m.get("opacity"))
+            if opacity is not None and opacity < 1.0:
+                mark["opacity"] = max(0.0, min(1.0, opacity))
+            # curve: 2D cubic Bezier path for box/ellipse/arrow; absent -> legacy geometry.
+            # roto is a pure mask region: it needs a valid closed curve or it is dropped.
+            if t in ("box", "ellipse", "arrow", "roto"):
+                curve = parse_curve(m.get("curve"))
+                if curve is not None:
+                    if t == "roto":
+                        curve = dict(curve, closed=True)
+                    mark["curve"] = curve
+                elif t == "roto":
+                    continue
             if t == "text":
                 text = _one_line(m.get("text"), MAX_TEXT)
                 if not text:
@@ -177,6 +219,7 @@ def parse_state(raw):
         "paint": data.get("paint"),
         "prompt_on": data.get("promptOn") is not False,
         "blur": blur,
+        "fill_holes": data.get("fillHoles") is True,
     }
 
 
@@ -276,6 +319,8 @@ def build_prompt(marks, remove_marks=True):
     pos = _positions(marks)
     lines = []
     for i, m in enumerate(marks):
+        if m["type"] == "roto":
+            continue                          # roto only writes the mask, never the prompt
         # strip(_JS_WS), NOT a bare strip(): Python's own set also strips U+0085
         # and U+001C..U+001F, which the browser keeps - the preview and the run
         # then disagree about the closing period (caught by _sketch_parity.py).
@@ -290,8 +335,9 @@ def build_prompt(marks, remove_marks=True):
 
 
 # ── geometry shared with the browser ────────────────────────────────────────
-def line_px(w_key, long_side):
-    return max(MIN_LINE_PX, WIDTHS.get(w_key, WIDTHS["M"]) * float(long_side))
+def line_px(w_key, long_side, stroke=None):
+    width = stroke if stroke is not None else WIDTHS.get(w_key, WIDTHS["M"])
+    return max(MIN_LINE_PX, float(width) * float(long_side))
 
 
 def smooth_path(P):
@@ -392,30 +438,36 @@ def _mark_px(m, W, H):
 
 
 def _rot_center(m, W, H):
-    """Rotation pivot in pixel space: the mark's own bounding-box center.
+    """Rotation pivot in pixel space: explicit pivot if set, else bbox center.
 
     Same rule the browser uses, so a rotated mark lands in the same place in
     the node preview and in the rendered output. For an arrow the pivot is the
-    whole segment's middle (both points), not the tip.
+    whole segment's middle (both points), not the tip. A Bezier curve rotates
+    around its own sampled bbox center, not the stale diagonal pts.
     """
-    P = _mark_px(m, W, H)
+    pv = m.get("pivot")
+    if pv is not None and len(pv) >= 2:
+        return (pv[0] * W, pv[1] * H)
+    cg = curve_geometry(m, W, H)
+    P = cg[0] if cg else _mark_px(m, W, H)
     xs = [p[0] for p in P]
     ys = [p[1] for p in P]
     return ((min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0)
 
 
-def _rotated_px(m, W, H):
+def _rotated_px(m, W, H, already_px=False, center=None):
     """Pixels of the mark with rotation applied around its bbox center.
 
     Canvas y grows downward, so a positive angle rotates clockwise on screen;
     the formula below (x'=cos*x - sin*y, y'=sin*x + cos*y) is the CSS/canvas
     convention and the browser mirrors it exactly.
+    already_px=True: pts already holds pixel coordinates (Bezier sampled polyline).
     """
-    P = _mark_px(m, W, H)
+    P = list(m["pts"]) if already_px else _mark_px(m, W, H)
     ang = m.get("rot", 0.0) or 0.0
     if not ang:
         return P
-    cx, cy = _rot_center(m, W, H)
+    cx, cy = center if center is not None else _rot_center(m, W, H)
     c, s = math.cos(ang), math.sin(ang)
     out = []
     for x, y in P:
@@ -452,24 +504,41 @@ def _shape_layer(m, W, H, lw):
     ang = m.get("rot", 0.0) or 0.0
     hw = lw / 2.0
     t = m["type"]
-    if t == "ellipse" and ang:
+    cg = curve_geometry(m, W, H)
+    if cg is not None:
+        # Bezier curve: sample to a dense polyline, then rotate with the exact
+        # same pivot/formula as legacy marks before feeding the AA pipeline.
+        cpath, cclosed = cg
+        cpx = _rotated_px(dict(m, pts=cpath), W, H, already_px=True,
+                          center=_rot_center(m, W, H))
+        path = None
+        head = None
+        if t == "arrow" and len(cpx) >= 2:
+            base, head = arrow_geometry(cpx[-2], cpx[-1], lw)
+            path = cpx[:-1] + [base]
+            box = _bbox(cpx + list(head), hw + PAD)
+        else:
+            path = cpx + ([cpx[0]] if cclosed else [])
+            box = _bbox(path, hw + PAD)
+    elif t == "ellipse" and ang:
         return _ellipse_rotated_layer(m, W, H, lw, P, ang)
-    path = None
-    head = None
-    if t == "pen":
-        path = smooth_path(P)
-        box = _bbox(path, hw + PAD)
-    elif t == "arrow":
-        base, head = arrow_geometry(P[0], P[1], lw)
-        box = _bbox([P[0], *head], hw + PAD)
-    elif t == "box" and ang:
-        # Rotated rectangle: four corners from the two rotated diagonal points.
-        (ax, ay), (bx, by) = P
-        corners = [(ax, ay), (bx, ay), (bx, by), (ax, by)]
-        path = corners + [corners[0]]
-        box = _bbox(corners, hw + PAD)
     else:
-        box = _bbox(P, hw + PAD)
+        path = None
+        head = None
+        if t == "pen":
+            path = smooth_path(P)
+            box = _bbox(path, hw + PAD)
+        elif t == "arrow":
+            base, head = arrow_geometry(P[0], P[1], lw)
+            box = _bbox([P[0], *head], hw + PAD)
+        elif t == "box" and ang:
+            # Rotated rectangle: four corners from the two rotated diagonal points.
+            (ax, ay), (bx, by) = P
+            corners = [(ax, ay), (bx, ay), (bx, by), (ax, by)]
+            path = corners + [corners[0]]
+            box = _bbox(corners, hw + PAD)
+        else:
+            box = _bbox(P, hw + PAD)
     clip = _clip_box(box, W, H)
     if not clip:
         return None
@@ -491,7 +560,16 @@ def _shape_layer(m, W, H, lw):
         c = q(p)
         d.ellipse([c[0] - r, c[1] - r, c[0] + r, c[1] + r], fill=255)
 
-    if t == "box" and ang:
+    if cg is not None:
+        if path and len(path) >= 2:
+            d.line([q(p) for p in path], fill=255, width=width, joint="curve")
+        if t == "arrow" and head:
+            cap(path[0])
+            d.polygon([q(v) for v in head], fill=255)
+        elif not cclosed:
+            cap(path[0])
+            cap(path[-1])
+    elif t == "box" and ang:
         d.line([q(p) for p in path], fill=255, width=width, joint="curve")
     elif t in ("box", "ellipse"):
         (ax, ay), (bx, by) = P
@@ -599,11 +677,18 @@ def render_layers(W, H, marks, font_path):
     long_side = max(W, H)
     layers = []
     for m in marks:
-        lw = line_px(m["w"], long_side)
+        if m["type"] == "roto":
+            continue                          # roto only writes the mask, no colored layer
+        lw = line_px(m["w"], long_side, m.get("stroke"))
+        op = max(0.0, min(1.0, float(m.get("opacity", 1.0))))
         if m["type"] == "text":
             got = _text_layer(m, W, H, lw, font_path)
             if got:
-                layers.append(got)
+                if op < 1.0:
+                    x0, y0, rgba = got
+                    rgba = rgba.copy()
+                    rgba[..., 3] = np.rint(rgba[..., 3].astype(np.float32) * op).astype(np.uint8)
+                layers.append((x0, y0, rgba))
             continue
         got = _shape_layer(m, W, H, lw)
         if not got:
@@ -611,9 +696,127 @@ def render_layers(W, H, marks, font_path):
         x0, y0, cov = got
         rgba = np.zeros(cov.shape + (4,), dtype=np.uint8)
         rgba[..., :3] = COLORS[m["color"]]
-        rgba[..., 3] = cov
+        if op < 1.0:
+            rgba[..., 3] = np.rint(cov.astype(np.float32) * op).astype(np.uint8)
+        else:
+            rgba[..., 3] = cov
         layers.append((x0, y0, rgba))
     return layers
+
+
+def _draw_mask_fill(img, d, m, W, H, lw, P, ang):
+    """Draw the filled mask region of one mark onto a Pillow "L" draw context."""
+    hw = lw / 2.0
+    t = m["type"]
+    cg = curve_geometry(m, W, H)
+    if cg is not None and t != "arrow":
+        cpath, cclosed = cg
+        cpx = _rotated_px(dict(m, pts=cpath), W, H, already_px=True,
+                          center=_rot_center(m, W, H))
+        if cclosed and len(cpx) >= 3:
+            d.polygon(cpx, fill=255)
+            d.line(cpx + [cpx[0]], fill=255, width=max(1, int(round(lw)) + 1), joint="curve")
+        elif len(cpx) >= 2:
+            band = max(1, int(round(lw * 3)))
+            d.line(cpx, fill=255, width=band, joint="curve")
+            r = band / 2.0
+            for p in (cpx[0], cpx[-1]):
+                d.ellipse([p[0] - r, p[1] - r, p[0] + r, p[1] + r], fill=255)
+    elif t == "box":
+        if ang:
+            (ax, ay), (bx, by) = P
+            corners = [(ax, ay), (bx, ay), (bx, by), (ax, by)]
+            d.polygon(corners, fill=255)
+            d.line(corners + [corners[0]], fill=255, width=max(1, int(round(lw)) + 1), joint="curve")
+        else:
+            (ax, ay), (bx, by) = P
+            d.rectangle([min(ax, bx) - hw, min(ay, by) - hw, max(ax, bx) + hw, max(ay, by) + hw], fill=255)
+    elif t == "ellipse":
+        if ang:
+            (ax, ay), (bx, by) = _mark_px(m, W, H)
+            cx, cy = _rot_center(m, W, H)
+            rx, ry = abs(bx - ax) / 2.0, abs(by - ay) / 2.0
+            side = int(math.ceil(2 * max(rx, ry) + 2 * (lw + PAD))) + 4
+            tile = Image.new("L", (side, side), 0)
+            td = ImageDraw.Draw(tile)
+            td.ellipse([side / 2 - rx - hw, side / 2 - ry - hw,
+                        side / 2 + rx + hw, side / 2 + ry + hw], fill=255)
+            rot = tile.rotate(-math.degrees(ang), resample=Image.BICUBIC, expand=False)
+            img.paste(255, (int(round(cx - side / 2.0)), int(round(cy - side / 2.0))), rot)
+        else:
+            (ax, ay), (bx, by) = P
+            d.ellipse([min(ax, bx) - hw, min(ay, by) - hw, max(ax, bx) + hw, max(ay, by) + hw], fill=255)
+    elif t == "pen":
+        path = smooth_path(P)
+        if m.get("closed") and len(path) >= 3:
+            d.polygon(path, fill=255)
+            width = max(1, int(round(lw)) + 1)
+            d.line(path + [path[0]], fill=255, width=width, joint="curve")
+        else:
+            band = max(1, int(round(lw * 3)))
+            if len(path) >= 2:
+                d.line(path, fill=255, width=band, joint="curve")
+            r = band / 2.0
+            for p in (path[0], path[-1]):
+                d.ellipse([p[0] - r, p[1] - r, p[0] + r, p[1] + r], fill=255)
+
+
+def _roto_feather_layer(m, W, H, steps=16, K=16):
+    """roto 的逐点羽化软边蒙版：沿闭环向外偏移多层多边形，由外到内递增填充。
+
+    返回 (x0, y0, alpha[0..1]) 或 None（无羽化/非法）；与前端 featherRampPolygons 同算法。
+    """
+    curve = parse_curve(m.get("curve"))
+    if not curve or not curve.get("closed") or not has_feather(curve):
+        return None
+    long_side = max(W, H)
+    raw = [(x * W, y * H, f * long_side)
+           for x, y, f in sample_bezier_with_feather(curve, steps)]
+    if len(raw) < 3:
+        return None
+    if abs(raw[0][0] - raw[-1][0]) < 1e-6 and abs(raw[0][1] - raw[-1][1]) < 1e-6:
+        raw.pop()
+    if len(raw) < 3 or max(p[2] for p in raw) <= 0.4:
+        return None
+    pts = [(p[0], p[1]) for p in raw]
+    radii = [p[2] for p in raw]
+    n = len(pts)
+    area = sum(pts[i][0] * pts[(i + 1) % n][1] - pts[(i + 1) % n][0] * pts[i][1]
+               for i in range(n))
+    sign = 1.0 if area >= 0 else -1.0
+    normals = []
+    for i in range(n):
+        qx, qy = pts[(i - 1) % n]
+        rx, ry = pts[(i + 1) % n]
+        tx, ty = rx - qx, ry - qy
+        ln = math.hypot(tx, ty)
+        normals.append((sign * ty / ln, -sign * tx / ln) if ln > 1e-6 else (0.0, 0.0))
+    ox = [pts[i][0] + normals[i][0] * radii[i] for i in range(n)]
+    oy = [pts[i][1] + normals[i][1] * radii[i] for i in range(n)]
+    pad = int(PAD) + 2
+    x0 = max(0, int(math.floor(min(ox))) - pad)
+    y0 = max(0, int(math.floor(min(oy))) - pad)
+    x1 = min(W, int(math.ceil(max(ox))) + pad + 1)
+    y1 = min(H, int(math.ceil(max(oy))) + pad + 1)
+    if x1 <= x0 or y1 <= y0:
+        return None
+    img = Image.new("L", (x1 - x0, y1 - y0), 0)
+    d = ImageDraw.Draw(img)
+    kk = max(2, min(32, int(K)))
+    for k in range(kk - 1, 0, -1):
+        sc = k / kk
+        poly = [(pts[i][0] + normals[i][0] * radii[i] * sc - x0,
+                 pts[i][1] + normals[i][1] * radii[i] * sc - y0) for i in range(n)]
+        d.polygon(poly, fill=max(1, int(round(255.0 * (1.0 - k / kk)))))
+    d.polygon([(p[0] - x0, p[1] - y0) for p in pts], fill=255)
+    alpha = np.asarray(img, dtype=np.float32) / 255.0
+    return x0, y0, alpha
+
+
+def _is_roto_feather(m):
+    if m["type"] != "roto" or m.get("outline") is True:
+        return False
+    return has_feather(parse_curve(m.get("curve")))
 
 
 def build_mask(W, H, marks):
@@ -624,52 +827,59 @@ def build_mask(W, H, marks):
     along the stroke: it is a sketch of something to add, not a boundary.
     Arrows and text point at things rather than enclose them, so they are left
     out. Rotated marks (m["rot"]) use the same rotated geometry as render_layers.
+
+    Mark flags: outline=True keeps only the stroked ring (width = lw) instead of
+    filling the inside; opacity 0..1 scales its mask strength (alpha-over in
+    drawing order); roto curve feather expands a soft ramp outward from the path.
+    Without any flag the legacy painter runs unchanged.
     """
-    img = Image.new("L", (W, H), 0)
-    d = ImageDraw.Draw(img)
     long_side = max(W, H)
+    blend = any(
+        m.get("outline") is True or float(m.get("opacity", 1.0)) < 1.0 or _is_roto_feather(m)
+        for m in marks if m["type"] in ("box", "ellipse", "pen", "roto")
+    )
+    if not blend:
+        img = Image.new("L", (W, H), 0)
+        d = ImageDraw.Draw(img)
+        for m in marks:
+            lw = line_px(m["w"], long_side, m.get("stroke"))
+            P = _rotated_px(m, W, H)
+            ang = m.get("rot", 0.0) or 0.0
+            _draw_mask_fill(img, d, m, W, H, lw, P, ang)
+        return img
+
+    acc = np.zeros((H, W), dtype=np.float32)
     for m in marks:
-        lw = line_px(m["w"], long_side)
-        hw = lw / 2.0
-        P = _rotated_px(m, W, H)
-        ang = m.get("rot", 0.0) or 0.0
         t = m["type"]
-        if t == "box":
-            if ang:
-                (ax, ay), (bx, by) = P
-                corners = [(ax, ay), (bx, ay), (bx, by), (ax, by)]
-                d.polygon(corners, fill=255)
-                d.line(corners + [corners[0]], fill=255, width=max(1, int(round(lw)) + 1), joint="curve")
-            else:
-                (ax, ay), (bx, by) = P
-                d.rectangle([min(ax, bx) - hw, min(ay, by) - hw, max(ax, bx) + hw, max(ay, by) + hw], fill=255)
-        elif t == "ellipse":
-            if ang:
-                # Rotated filled ellipse via a tile, composited at the rotated bbox.
-                (ax, ay), (bx, by) = _mark_px(m, W, H)
-                cx, cy = _rot_center(m, W, H)
-                rx, ry = abs(bx - ax) / 2.0, abs(by - ay) / 2.0
-                side = int(math.ceil(2 * max(rx, ry) + 2 * (lw + PAD))) + 4
-                tile = Image.new("L", (side, side), 0)
-                td = ImageDraw.Draw(tile)
-                td.ellipse([side / 2 - rx - hw, side / 2 - ry - hw,
-                            side / 2 + rx + hw, side / 2 + ry + hw], fill=255)
-                rot = tile.rotate(-math.degrees(ang), resample=Image.BICUBIC, expand=False)
-                img.paste(255, (int(round(cx - side / 2.0)), int(round(cy - side / 2.0))), rot)
-            else:
-                (ax, ay), (bx, by) = P
-                d.ellipse([min(ax, bx) - hw, min(ay, by) - hw, max(ax, bx) + hw, max(ay, by) + hw], fill=255)
-        elif t == "pen":
-            path = smooth_path(P)
-            if m.get("closed") and len(path) >= 3:
-                d.polygon(path, fill=255)
-                width = max(1, int(round(lw)) + 1)
-                d.line(path + [path[0]], fill=255, width=width, joint="curve")
-            else:
-                band = max(1, int(round(lw * 3)))
-                if len(path) >= 2:
-                    d.line(path, fill=255, width=band, joint="curve")
-                r = band / 2.0
-                for p in (path[0], path[-1]):
-                    d.ellipse([p[0] - r, p[1] - r, p[0] + r, p[1] + r], fill=255)
-    return img
+        if t not in ("box", "ellipse", "pen", "roto"):
+            continue
+        lw = line_px(m["w"], long_side, m.get("stroke"))
+        op = max(0.0, min(1.0, float(m.get("opacity", 1.0))))
+        if t == "roto" and m.get("outline") is not True:
+            got = _roto_feather_layer(m, W, H)
+            if got:
+                x0, y0, alpha = got
+                h, w = alpha.shape
+                src = alpha * op
+                tile = acc[y0:y0 + h, x0:x0 + w]
+                acc[y0:y0 + h, x0:x0 + w] = tile + src * (1.0 - tile)
+                continue
+        if m.get("outline") is True:
+            got = _shape_layer(m, W, H, lw)
+            if not got:
+                continue
+            x0, y0, cov = got
+            h, w = cov.shape
+            src = (cov.astype(np.float32) / 255.0) * op
+            tile = acc[y0:y0 + h, x0:x0 + w]
+            acc[y0:y0 + h, x0:x0 + w] = tile + src * (1.0 - tile)
+        else:
+            tmp = Image.new("L", (W, H), 0)
+            d = ImageDraw.Draw(tmp)
+            P = _rotated_px(m, W, H)
+            ang = m.get("rot", 0.0) or 0.0
+            _draw_mask_fill(tmp, d, m, W, H, lw, P, ang)
+            src = (np.asarray(tmp, dtype=np.float32) / 255.0) * op
+            acc = acc + src * (1.0 - acc)
+    out = np.clip(np.rint(acc * 255.0), 0, 255).astype(np.uint8)
+    return Image.fromarray(out, "L")

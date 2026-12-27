@@ -80,7 +80,7 @@ function openBrowser(node) {
   const $ = (sel) => overlay.querySelector(sel);
   const elDirs = $(".hxd-dirs"), elGrid = $(".hxd-grid");
   const elCrumb = $(".hxd-crumb"), elMsg = $(".hxd-msg"), elCount = $(".hxd-count");
-  let currentFolder = "";  // 上一轮加多选时误删声明：严格模式下 loadFolder 直接抛
+  let currentFolder = "";  // 严格模式下 loadFolder 直接抛
   const chkRec = $(".hxd-rec");
   const chkMulti = $(".hxd-multi");
   const btnPicked = $(".hxd-use-picked");

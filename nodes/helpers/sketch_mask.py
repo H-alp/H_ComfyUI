@@ -1,4 +1,4 @@
-"""SketchCanvas / H_Painter 像素笔迹层 —— 把前端画板笔迹合成进 image 与 MASK。
+"""H_Painter 像素笔迹层 —— 把前端画板笔迹合成进 image 与 MASK。
 
 与 sketch_engine.py 的分工：
   sketch_engine : 结构化标注（框/圆/自由/箭头/文字）—— 渲染标注图 + prompt + marks mask（旧行为）
@@ -249,7 +249,7 @@ def _hole_fill_map(painted, cfg, raw=None):
 
     与旧实现「只填 added = filled & ~binary」的区别：整个封闭区（含边界笔迹与
     内部已有线条）都必须被统一覆盖，否则补洞后仍在轮廓处残留一圈深色/白边，
-    用户看到「补洞没完全覆盖」。羽化施加在【整个封闭区】上而非单独 added，
+    羽化施加在【整个封闭区】上而非单独 added，
     洞内与笔迹交界不会出现「洞比笔迹亮」的暗环。
 
     raw 为未模糊的原始笔迹 alpha：闭合判定必须基于 raw 且用低阈值，否则模糊羽化
@@ -336,7 +336,21 @@ def apply_rgb_to_image(image_np, cfg, width, height):
     return np.clip(np.nan_to_num(out, nan=0.0, posinf=1.0, neginf=0.0), 0.0, 1.0)
 
 
-def build_final_mask(width, height, marks, paint=None, marks_blur=0.0):
+def _global_fill_holes(mask):
+    """全局补洞：把整张蒙版里完全封闭的孔洞填满（含描边闭环与自由画笔闭环）。"""
+    try:
+        binary = np.ascontiguousarray(mask > 0.02)
+        if not binary.any():
+            return mask
+        filled = _fill_enclosed(binary)
+        if not filled.any():
+            return mask
+        return np.maximum(mask, filled.astype(np.float32))
+    except Exception:
+        return mask
+
+
+def build_final_mask(width, height, marks, paint=None, marks_blur=0.0, fill_holes=False):
     """最终 MASK（0..1 float，H×W），与 sketch.py 的 repeat(batch) 对接。
 
     - paint 缺失 / 坏数据 -> 旧 build_mask（逐位一致）
@@ -345,6 +359,8 @@ def build_final_mask(width, height, marks, paint=None, marks_blur=0.0):
     - 补洞只作用于蒙版；source 固定 union（标注 mask ∪ 笔迹 mask）
     - marks_blur>0 -> 矢量标注 MASK（build_mask 的填充区）边缘高斯羽化。
       只改遮罩，render_layers 的彩色标注保持锐利（与出图无关）。
+    - fill_holes=True -> 顶层全局补洞：并集后再把完全封闭的孔洞填满
+      （仅描边的框/圆/roto 闭环、自由画笔闭环都能被填上）。
     """
     height, width = int(height), int(width)
     base_mask = np.asarray(build_mask(width, height, marks), dtype=np.float32) / 255.0
@@ -353,29 +369,30 @@ def build_final_mask(width, height, marks, paint=None, marks_blur=0.0):
         base_mask = _blur_channel(base_mask, marks_blur)
     cfg = parse_paint(paint)
     if cfg is None:
-        return base_mask
+        return _global_fill_holes(base_mask) if fill_holes else base_mask
 
     raw_painted = None
     if cfg["has_rgb"]:
         layer = decode_rgba_layer(cfg["data"], width, height)
         if layer is None:
-            return base_mask
+            return _global_fill_holes(base_mask) if fill_holes else base_mask
         raw_painted = np.ascontiguousarray(layer[..., 3], dtype=np.float32)
         layer = prepare_rgba(layer, cfg["blur"])  # 模糊已在 RGB 合成时同样施加
         painted = layer[..., 3]
     else:
         painted = decode_paint_mask(cfg["data"], width, height)
         if painted is None:
-            return base_mask
+            return _global_fill_holes(base_mask) if fill_holes else base_mask
         raw_painted = np.ascontiguousarray(painted, dtype=np.float32)
         if cfg["blur"] > 0:
             painted = _blur_channel(painted, cfg["blur"])
 
     if painted.shape != base_mask.shape:
-        return base_mask
+        return _global_fill_holes(base_mask) if fill_holes else base_mask
     painted = np.clip(np.nan_to_num(painted, nan=0.0, posinf=1.0, neginf=0.0), 0.0, 1.0)
     # 补洞与 RGB 合成共用同一函数：既保留羽化边缘（不再二值化硬切），又保证
     # RGB 与 mask 同形（补洞同时作用于两者，用户不再看到「RGB 与遮罩不同」）。
     # 传入未模糊的 raw_painted 作闭合判定，避免大羽化把细笔迹抹断造成补洞失效。
     painted, _ = _hole_fill_map(painted, cfg, raw=raw_painted)
-    return np.maximum(base_mask, painted)
+    out = np.maximum(base_mask, painted)
+    return _global_fill_holes(out) if fill_holes else out

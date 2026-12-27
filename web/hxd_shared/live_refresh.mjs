@@ -3,7 +3,7 @@
 // 复用 panel_source.mjs 的 runWorkflowOnce（只排队本链下游输出节点，非全局）。
 // 统一退出机制：执行下一条命令 / 保存工作流 / 重新打开工作流时，主动关闭所有节点的实时刷新。
 import { app } from "../../../scripts/app.js";
-import { collectOutputTargets, isLiveRefreshQueue, runWorkflowOnce } from "./panel_source.mjs?v=20261224c";
+import { collectOutputTargets, isLiveRefreshQueue, runWorkflowOnce } from "./panel_source.mjs?v=20261227a";
 
 export const LIVE_REFRESH_HEIGHT = 18;
 
@@ -144,9 +144,11 @@ export function installLiveRefreshExitHooks() {
  */
 export function attachLiveRefresh(node, {
   prop = "hxd_live_refresh", watch = [], debounce = 260, status = true, afterRun = null,
+  container = null, button: createButton = true, onRequest = null,
 } = {}) {
   installLiveRefreshExitHooks();
-  const state = { live: false, runBusy: false, timer: null, disposed: false };
+  const state = { live: false, runBusy: false, pending: false, timer: null, disposed: false };
+  const ctrl = { onLabel: null };
   try { if (node?.properties?.[prop]) node.properties[prop] = false; } catch (_) {}
 
   let statusEl = null;
@@ -166,13 +168,31 @@ export function attachLiveRefresh(node, {
 
   const runNow = () => {
     if (state.disposed) return false;
-    // 没有下游输出节点时退化为「选中自身运行」——分析节点（OUTPUT_NODE）可直接 run。
+    // 上一轮未跑完时不再丢弃新改动：记下 pending，本轮结束后自动按最新参数补跑一次。
+    if (state.runBusy) { state.pending = true; return true; }
+    // 没有下游输出节点时只让 OUTPUT_NODE 自身运行；普通中间节点不要提交自身，
+    // 否则后端直接拒为 prompt_no_outputs，精修一打开就刷出执行失败。
     const found = collectOutputTargets(node);
-    const targets = found.length ? found : (node?.id != null ? [String(node.id)] : []);
-    return runWorkflowOnce(state, { node, targets, status: setStatus, afterRun, liveRefresh: true });
+    const isOutput = !!node?.output_node || node?.constructor?.nodeData?.output_node === true
+      || node?.type === "SaveImage" || node?.type === "PreviewImage";
+    const targets = found.length ? found : (isOutput && node?.id != null ? [String(node.id)] : []);
+    if (!targets.length) {
+      setStatus("未连接下游输出节点，暂不提交运行（画布内拖动仍可本地预览）");
+      return false;
+    }
+    return runWorkflowOnce(state, {
+      node, targets, status: setStatus, liveRefresh: true,
+      onSettle: (ok) => {
+        if (ok !== false) { try { afterRun?.(); } catch (_) {} }
+        const again = ok !== false && state.pending && state.live && !state.disposed;
+        state.pending = false;
+        if (again) requestAutoRun();
+      },
+    });
   };
   const requestAutoRun = () => {
     if (!state.live || state.disposed) return;
+    if (typeof onRequest === "function") { onRequest(); return; }
     if (state.timer) clearTimeout(state.timer);
     state.timer = setTimeout(() => {
       state.timer = null;
@@ -192,46 +212,71 @@ export function attachLiveRefresh(node, {
     };
   }
 
-  const button = node.addWidget("button", liveRefreshLabel(state.live), null, () => {
+  // 统一标签同步：节点按钮与精修窗口按钮共用同一套开关状态与全局互斥。
+  const setLabel = (on) => {
+    const label = liveRefreshLabel(on);
+    if (button) button.name = label;
+    if (container && button) button.textContent = label;
+    try { ctrl.onLabel?.(on); } catch (_) {}
+  };
+  const toggle = () => {
     const next = !state.live;
     if (next) activateLiveRefresh(node); // 全局互斥：打开本节点即关闭其他所有实时刷新
     state.live = next;
     try { node.properties[prop] = state.live; } catch (_) { /* 无 properties 时仅本次有效 */ }
-    button.name = liveRefreshLabel(state.live);
+    setLabel(state.live);
     setStatus(state.live ? "实时刷新已开启" : "");
     if (state.live) requestAutoRun();
     else if (state.timer) { clearTimeout(state.timer); state.timer = null; }
-  });
-  // 按钮只是 UI 开关：不进 widgets_values，置顶后才不会让旧工作流参数错位。
-  button.serialize = false;
+    return state.live;
+  };
+  let button = null;
+  if (createButton && container && typeof document !== "undefined") {
+    // 容器模式：按钮挂进公共按钮行（如 H_Text 的实时刷新 + 精修并排），不占 widgets。
+    button = document.createElement("button");
+    button.type = "button";
+    button.className = "hxd-live-btn";
+    button.textContent = liveRefreshLabel(state.live);
+    button.addEventListener("click", () => toggle());
+    container.appendChild(button);
+  } else if (createButton) {
+    button = node.addWidget("button", liveRefreshLabel(state.live), null, () => toggle());
+    // 按钮只是 UI 开关：不进 widgets_values，置顶后才不会让旧工作流参数错位。
+    button.serialize = false;
+  }
 
   // 统一置顶：按钮 + 状态栏永远排在参数曲线/画布之前，避免藏在节点底部。
+  // 容器模式下按钮已挂进公共动作行，只剩状态栏置顶。
   if (Array.isArray(node?.widgets)) {
-    node.widgets = liveRefreshOrder(node.widgets, button, statusWidget);
+    node.widgets = liveRefreshOrder(node.widgets, container ? null : button, statusWidget);
     node._widgetSlotsDirty = true;
   }
 
   const turnOff = () => {
     const was = state.live;
     state.live = false;
+    state.pending = false;
     if (state.timer) { clearTimeout(state.timer); state.timer = null; }
     try { if (node?.properties) node.properties[prop] = false; } catch (_) {}
-    button.name = liveRefreshLabel(false);
+    setLabel(false);
     setStatus("");
     return was;
   };
   const unregister = registerLiveRefreshController(node, turnOff);
 
   // 恢复工作流后一律关闭：即便旧工作流 JSON 里残留 true 也不恢复。
-  const refresh = () => { state.live = false; button.name = liveRefreshLabel(false); };
+  const refresh = () => { state.live = false; setLabel(false); };
   const dispose = () => {
     state.disposed = true;
     unregister();
     if (state.timer) { clearTimeout(state.timer); state.timer = null; }
   };
 
-  return {
-    state, button, statusEl, requestAutoRun, runNow, turnOff, setStatus, refresh, dispose,
+  const handle = Object.assign(ctrl, {
+    state, button, statusEl, requestAutoRun, runNow, toggle, turnOff, setStatus, refresh, dispose,
     height: () => (statusEl ? LIVE_REFRESH_HEIGHT : 0),
-  };
+  });
+  // 公共参数精修窗口直接复用同一开关控制器，保证节点与精修窗口状态/互斥一致。
+  try { if (node) node._hxdLiveRefresh = handle; } catch (_) {}
+  return handle;
 }

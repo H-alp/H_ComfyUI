@@ -14,10 +14,9 @@
 import { app } from "../../scripts/app.js";
 import { createColorWheel } from "./hxd_shared/color_wheel.mjs";
 import { createCurveEditor } from "./hxd_shared/curve_editor.mjs?v=20261224c";
-import { collectOutputTargets, runWorkflowOnce } from "./hxd_shared/panel_source.mjs?v=20261224c";
-import { activateLiveRefresh, installLiveRefreshExitHooks, registerLiveRefreshController } from "./hxd_shared/live_refresh.mjs?v=20261224d";
+import { collectOutputTargets, runWorkflowOnce } from "./hxd_shared/panel_source.mjs?v=20261227a";
+import { activateLiveRefresh, installLiveRefreshExitHooks, registerLiveRefreshController } from "./hxd_shared/live_refresh.mjs?v=20261227a";
 
-// 版本标记：控制台出现这行才说明浏览器已加载到本版（否则是缓存，需 Ctrl+F5）。
 console.log("[HXD.ColorCorrect] v20 relaxed-exit loaded");
 const NODE_TYPE = "H_ColorCorrect";
 const CHANNELS = ["r", "g", "b"];
@@ -314,7 +313,7 @@ function applyHidden(node, state) {
     if (w) w.hidden = true;
   }
   // 收起色轮/曲线时，除了 widget.hidden 标记，必须把真实 DOM 元素从布局里彻底拿掉：
-  // display:none 让浏览器不计入布局；宽高/边距归零是双保险（桌面版前端按 DOM 内容算高度，
+  // display:none 让浏览器不计入布局；宽高/边距归零是双保险（前端按 DOM 内容算高度，
   // 收起的色轮曾仍撑出底部空白）。展开时清空这些内联样式，恢复原尺寸。
   const collapseDom = (root, hide) => {
     if (!root) return;
@@ -532,24 +531,6 @@ app.registerExtension({
       forceHeight(); // Vue 节点模式不跑 onDraw/arrange，初始化时先纠一次旧工作流遗留的虚高
       syncAll(node);
 
-      // 自动诊断：延迟打印真实高度构成，用户截图即可，无需手动贴代码。
-      try {
-        setTimeout(() => {
-          const rows = (node.widgets || []).map((w) => ({
-            name: w.name,
-            hidden: !!w.hidden,
-            minH: typeof w.options?.getMinHeight === "function" ? w.options.getMinHeight() : "-",
-            sizeH: typeof w.computeSize === "function" ? w.computeSize(node.size?.[0] || 210)?.[1] : "-",
-          }));
-          console.log(
-            "[HXD.ColorCorrect] v6 诊断 nodeHeight=" + (node.size?.[1]) +
-            " target=" + hxdCCNodeHeight(state) +
-            " widgetCount=" + rows.length +
-            ((Math.abs(Number(node.size?.[1]) - hxdCCNodeHeight(state)) <= 1) ? " ✅锁定成功" : " ❌未锁定")
-          );
-          console.table(rows);
-        }, 1200);
-      } catch (_) {}
       return r;
     };
     // 单节点初始化异常绝不外泄：否则 ComfyUI 菜单回调会中断，菜单挂着、节点创建失败。

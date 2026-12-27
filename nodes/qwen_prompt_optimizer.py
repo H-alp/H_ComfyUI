@@ -18,6 +18,7 @@ import platform
 import re
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -56,14 +57,135 @@ def _ensure_llm_folder_registry() -> None:
 _ensure_llm_folder_registry()
 
 _LLAMA_CPP_MIN_VERSION = (0, 3, 48)
+_LLAMA_CPP_VERIFIED_VERSION = "0.4.3"
 _LLAMA_CPP_RELEASES_URL = "https://github.com/JamePeng/llama-cpp-python/releases"
 _LLAMA_CPP_API_URL = "https://api.github.com/repos/JamePeng/llama-cpp-python/releases?per_page=100"
+_LLAMA_CPP_WHEEL_PREFIX = "https://github.com/JamePeng/llama-cpp-python/releases/download/"
 _LLAMA_CPP_INSTALL_LOCK = asyncio.Lock()
+_RELEASES_CACHE_TTL = 6 * 3600
+_RELEASES_CACHE: dict[str, object] = {"at": 0.0, "data": None}
+_HISTORY_REL_PATH = "hxd/llama_wheel_history.json"
+_HISTORY_MAX = 5
 
 
 def _version_tuple(value: str) -> tuple[int, int, int]:
     match = re.match(r"\s*(\d+)\.(\d+)\.(\d+)", str(value or ""))
     return tuple(map(int, match.groups())) if match else (0, 0, 0)
+
+
+def _version_from_tag(tag: str) -> str:
+    match = re.search(r"(\d+\.\d+\.\d+)", str(tag or ""))
+    return match.group(1) if match else ""
+
+
+def _fetch_llama_releases() -> list[dict[str, object]]:
+    now = time.monotonic()
+    cached = _RELEASES_CACHE.get("data")
+    if isinstance(cached, list) and now - float(_RELEASES_CACHE.get("at") or 0) < _RELEASES_CACHE_TTL:
+        return cached
+    request = urllib.request.Request(
+        _LLAMA_CPP_API_URL,
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "HXD-ComfyUI"},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        releases = json.load(response)
+    if isinstance(releases, list):
+        _RELEASES_CACHE["at"] = now
+        _RELEASES_CACHE["data"] = releases
+        return releases
+    raise RuntimeError("llama-cpp-python 发布列表格式异常。")
+
+
+def _history_path() -> Path:
+    getter = getattr(folder_paths, "get_user_directory", None)
+    if callable(getter):
+        try:
+            return Path(getter()) / _HISTORY_REL_PATH
+        except Exception:
+            pass
+    return Path(folder_paths.models_dir).parent / "user" / _HISTORY_REL_PATH
+
+
+def _wheel_cache_dir() -> Path:
+    return Path(folder_paths.models_dir) / "llama.cpp" / "wheels"
+
+
+def _download_wheel(url: str, dest: Path) -> Path:
+    if dest.is_file() and dest.stat().st_size > 0:
+        return dest
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    request = urllib.request.Request(url, headers={"User-Agent": "HXD-ComfyUI"})
+    with urllib.request.urlopen(request, timeout=600) as response, tmp.open("wb") as out:
+        while True:
+            chunk = response.read(1024 * 1024)
+            if not chunk:
+                break
+            out.write(chunk)
+    if tmp.stat().st_size <= 0:
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError("下载的 wheel 文件为空。")
+    tmp.replace(dest)
+    return dest
+
+
+def _ensure_wheel_local(url: str, name: str) -> str:
+    """Keep a local copy of every wheel we install so any future switch is offline-capable."""
+    if not url or not name:
+        return ""
+    try:
+        return str(_download_wheel(url, _wheel_cache_dir() / name))
+    except Exception:
+        return ""
+
+
+def _read_wheel_history() -> list[dict[str, str]]:
+    try:
+        raw = json.loads(_history_path().read_text(encoding="utf-8"))
+        items = raw.get("history", []) if isinstance(raw, dict) else []
+        return [
+            item for item in items
+            if isinstance(item, dict) and item.get("url") and item.get("version")
+        ]
+    except Exception:
+        return []
+
+
+def _write_wheel_history(items: list[dict[str, str]]) -> None:
+    path = _history_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"history": items[-_HISTORY_MAX:]}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+def _record_current_wheel() -> None:
+    try:
+        installed_version = importlib.metadata.version("llama-cpp-python")
+    except importlib.metadata.PackageNotFoundError:
+        return
+    target = _llama_install_target()
+    if not target.get("supported"):
+        return
+    try:
+        url, name, _tag = _pick_llama_wheel(_fetch_llama_releases(), target, installed_version)
+    except Exception:
+        return
+    if not url:
+        return
+    entry = {
+        "version": installed_version,
+        "wheel": name,
+        "url": url,
+        "recorded_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    local = _ensure_wheel_local(url, name)
+    if local:
+        entry["local_wheel"] = local
+    items = _read_wheel_history()
+    items.append(entry)
+    _write_wheel_history(items)
 
 
 def _llama_install_target() -> dict[str, str | bool]:
@@ -125,45 +247,76 @@ def _llama_dependency_status() -> dict[str, object]:
         reasons.append(f"当前 llama-cpp-python 版本：{installed_version}")
     if importlib.util.find_spec("diskcache") is None:
         reasons.append("缺少运行依赖：diskcache")
-    return {
+    status: dict[str, object] = {
         **target,
         "installed_version": installed_version or None,
         "needs_install": bool(reasons),
         "reason": "；".join(reasons) or "依赖可用",
         "minimum_version": "0.3.48",
+        "verified_version": _LLAMA_CPP_VERIFIED_VERSION,
+        "latest_version": None,
+        "upgrade_available": False,
+        "rollback_version": None,
+        "rollback_local": False,
     }
+    try:
+        latest_version, latest_url, _latest_wheel = _latest_llama_wheel(target)
+        status["latest_version"] = latest_version
+        status["upgrade_available"] = bool(
+            installed_version
+            and latest_version
+            and latest_url
+            and _version_tuple(latest_version) > _version_tuple(installed_version)
+        )
+    except Exception:
+        pass
+    history = _read_wheel_history()
+    if history:
+        rollback = history[-1]
+        if str(rollback.get("version") or "") != installed_version:
+            status["rollback_version"] = rollback.get("version")
+            local = str(rollback.get("local_wheel") or "")
+            status["rollback_local"] = bool(local and Path(local).is_file())
+    return status
 
 
-def _find_llama_wheel(target: dict[str, object]) -> tuple[str, str]:
-    request = urllib.request.Request(
-        _LLAMA_CPP_API_URL,
-        headers={"Accept": "application/vnd.github+json", "User-Agent": "HXD-ComfyUI"},
-    )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        releases = json.load(response)
+def _pick_llama_wheel(
+    releases: list[dict[str, object]],
+    target: dict[str, object],
+    wanted_version: str | None = None,
+) -> tuple[str, str, str]:
     marker = str(target["tag_marker"]).casefold()
     suffix = str(target["wheel_suffix"]).casefold()
+    wanted = _version_tuple(wanted_version) if wanted_version else None
     for release in releases:
         if release.get("draft") or release.get("prerelease"):
             continue
         tag = str(release.get("tag_name", ""))
         if marker not in tag.casefold():
             continue
+        if wanted is not None and _version_tuple(_version_from_tag(tag)) != wanted:
+            continue
         for asset in release.get("assets", []):
             name = str(asset.get("name", ""))
             url = str(asset.get("browser_download_url", ""))
-            if name.casefold().endswith(suffix) and url.startswith(
-                "https://github.com/JamePeng/llama-cpp-python/releases/download/"
-            ):
-                return url, name
-    raise RuntimeError("官方发布页没有找到与当前系统、Python 和 CUDA 完全匹配的 wheel。")
+            if name.casefold().endswith(suffix) and url.startswith(_LLAMA_CPP_WHEEL_PREFIX):
+                return url, name, tag
+    return "", "", ""
 
 
-def _install_llama_cpp() -> dict[str, object]:
-    target = _llama_install_target()
-    if not target.get("supported"):
-        raise RuntimeError(str(target.get("reason") or "当前环境不支持自动安装。"))
-    wheel_url, wheel_name = _find_llama_wheel(target)
+def _find_llama_wheel(target: dict[str, object]) -> tuple[str, str]:
+    url, name, _tag = _pick_llama_wheel(_fetch_llama_releases(), target)
+    if not url:
+        raise RuntimeError("官方发布页没有找到与当前系统、Python 和 CUDA 完全匹配的 wheel。")
+    return url, name
+
+
+def _latest_llama_wheel(target: dict[str, object]) -> tuple[str, str, str]:
+    url, name, tag = _pick_llama_wheel(_fetch_llama_releases(), target)
+    return _version_from_tag(tag), url, name
+
+
+def _install_llama_wheel(wheel_source: str, wheel_name: str) -> dict[str, object]:
     command = [
         sys.executable,
         "-m",
@@ -175,7 +328,7 @@ def _install_llama_cpp() -> dict[str, object]:
         "--disable-pip-version-check",
         "--no-input",
         "diskcache",
-        wheel_url,
+        wheel_source,
     ]
     completed = subprocess.run(
         command,
@@ -196,6 +349,43 @@ def _install_llama_cpp() -> dict[str, object]:
     }
 
 
+def _install_llama_cpp() -> dict[str, object]:
+    target = _llama_install_target()
+    if not target.get("supported"):
+        raise RuntimeError(str(target.get("reason") or "当前环境不支持自动安装。"))
+    wheel_url, wheel_name = _find_llama_wheel(target)
+    current = _llama_dependency_status()
+    if current.get("upgrade_available"):
+        _record_current_wheel()
+    local = _ensure_wheel_local(wheel_url, wheel_name)
+    return _install_llama_wheel(local or wheel_url, wheel_name)
+
+
+def _rollback_llama_cpp() -> dict[str, object]:
+    history = _read_wheel_history()
+    if not history:
+        raise RuntimeError("没有可回退的历史版本记录。")
+    last = history[-1]
+    local = str(last.get("local_wheel") or "")
+    use_local = bool(local and Path(local).is_file())
+    source = local if use_local else str(last["url"])
+    result = _install_llama_wheel(
+        source,
+        str(last.get("wheel") or Path(source).name),
+    )
+    result["source"] = "local" if use_local else "remote"
+    items = _read_wheel_history()
+    if items and items[-1].get("url") == last["url"]:
+        items.pop()
+        _write_wheel_history(items)
+    result["message"] = (
+        f"已回退到 llama-cpp-python {last['version']}"
+        + ("（本地 wheel）" if use_local else "（在线下载）")
+        + "。请完全重启 ComfyUI 后再使用该节点。"
+    )
+    return result
+
+
 @PromptServer.instance.routes.get("/hxd/api/qwen_prompt/llama_status")
 async def qwen_image_llama_status(_request):
     return web.json_response(_llama_dependency_status())
@@ -214,6 +404,28 @@ async def qwen_image_install_llama(request):
     async with _LLAMA_CPP_INSTALL_LOCK:
         try:
             result = await asyncio.to_thread(_install_llama_cpp)
+            return web.json_response(result)
+        except Exception as error:
+            return web.json_response({
+                "success": False,
+                "message": str(error),
+                "release_url": _LLAMA_CPP_RELEASES_URL,
+            }, status=500)
+
+
+@PromptServer.instance.routes.post("/hxd/api/qwen_prompt/rollback_llama")
+async def qwen_image_rollback_llama(request):
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if payload.get("confirm") is not True:
+        return web.json_response({"success": False, "message": "回退请求缺少用户确认。"}, status=400)
+    if _LLAMA_CPP_INSTALL_LOCK.locked():
+        return web.json_response({"success": False, "message": "安装任务正在运行。"}, status=409)
+    async with _LLAMA_CPP_INSTALL_LOCK:
+        try:
+            result = await asyncio.to_thread(_rollback_llama_cpp)
             return web.json_response(result)
         except Exception as error:
             return web.json_response({

@@ -32,6 +32,7 @@ import base64
 import gc
 import io
 import json
+import math
 import os
 import random
 import re
@@ -39,6 +40,8 @@ import re
 import numpy as np
 import torch
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+from .helpers.dim_output import emit_dimensions
 
 try:
     import comfy.model_management as mm
@@ -527,6 +530,32 @@ Box specifications (id, type, your own notes if any):
 """
 
 
+def _canvas_wh(result):
+    """从通用反推结果里取画布宽高，失败回退 512:512。"""
+    try:
+        cw, ch = str(result.get("canvas", "512:512")).split(":")
+        return max(1, int(cw)), max(1, int(ch))
+    except Exception:
+        return 512, 512
+
+
+def _norm_box_1000(bbox, W, H):
+    """把 0..1 [x,y,w,h] 转成 0..1000 归一化 [y0,x0,y1,x1]（左上原点）。"""
+    x, y, w, h = [float(v) for v in bbox[:4]]
+    x1, x2 = sorted((x * 1000.0, (x + w) * 1000.0))
+    y1, y2 = sorted((y * 1000.0, (y + h) * 1000.0))
+    x1, x2 = min(max(x1, 0.0), 1000.0), min(max(x2, 0.0), 1000.0)
+    y1, y2 = min(max(y1, 0.0), 1000.0), min(max(y2, 0.0), 1000.0)
+    return [y1, x1, y2, x2]
+
+
+def _reduced_ratio(W, H):
+    """约分 W:H 供 Ideogram aspect_ratio 使用。"""
+    a, b = max(1, int(W)), max(1, int(H))
+    g = math.gcd(a, b)
+    return "%d:%d" % (a // g, b // g)
+
+
 def _reverse_to_moss_layout(result):
     """Convert the generic reverse result into the MOSS layout-prompt schema:
     {"summary":{...},"items":[{"label","caption","text?","bbox":[ymin,xmin,ymax,xmax]}],
@@ -577,6 +606,100 @@ def _reverse_to_moss_layout(result):
     return json.dumps(layout, ensure_ascii=False, indent=2)
 
 
+def _reverse_to_ideogram_layout(result):
+    """Ideogram 4.6 magic-prompt（text_to_image_v1）布局 JSON：
+    {"aspect_ratio":"W:H","high_level_description":"...",
+     "compositional_deconstruction":{"background":"...","elements":[
+       {"type":"obj|text","bbox":[y1,x1,y2,x2],"desc":"...","text"?:...}]}}
+    bbox 为 0..1000 归一化、左上原点、yxyx 顺序；background 暂由整体 caption 填充。
+    """
+    W, H = _canvas_wh(result)
+    caption = str(result.get("caption", "") or result.get("summary", "") or "").strip()
+    elements = []
+    for it in result.get("items", []):
+        try:
+            y0, x0, y1, x1 = _norm_box_1000(it.get("bbox", []), W, H)
+        except (ValueError, TypeError):
+            continue
+        if (x1 - x0) < 1 or (y1 - y0) < 1:
+            continue
+        content = str(it.get("content", "") or "").strip()
+        style = str(it.get("style", "") or "").strip()
+        is_text = str(it.get("type", "")).lower() == "text"
+        bbox = [int(round(v)) for v in (y0, x0, y1, x1)]
+        # 官方 CaptionVerifier 要求固定键顺序：obj=type,bbox,desc；text=type,bbox,text,desc
+        if is_text:
+            entry = {
+                "type": "text",
+                "bbox": bbox,
+                "text": content,
+                "desc": (style or content) or "Visible text",
+            }
+        else:
+            entry = {
+                "type": "obj",
+                "bbox": bbox,
+                "desc": content,
+            }
+        elements.append(entry)
+    layout = {
+        "aspect_ratio": _reduced_ratio(W, H),
+        "high_level_description": caption,
+        "compositional_deconstruction": {"background": caption, "elements": elements},
+    }
+    return json.dumps(layout, ensure_ascii=False, indent=2)
+
+
+def _flux_text_id(text):
+    """FLUX 3 Klein Layout 文字块 id：按主要文字语种选 Zh / En 前缀。"""
+    if re.search(r"[\u3400-\u9fff\uf900-\ufaff]", str(text or "")):
+        return "Zh_Text_"
+    return "En_Text_"
+
+
+def _reverse_to_flux_layout(result):
+    """FLUX 3 Klein Layout Upsampler 官方单行训练格式：
+    "<global caption citing <id>> [{"id","bbox","desc"}, ...]"
+    bbox 为 0..1000 归一化、左上原点、[y_min,x_min,y_max,x_max]；文字原文带引号写在 desc 里。
+    """
+    W, H = _canvas_wh(result)
+    caption = str(result.get("caption", "") or result.get("summary", "") or "").strip()
+    caption = re.sub(r"\s+", " ", caption)
+    rows, counters = [], {}
+    for it in result.get("items", []):
+        try:
+            y0, x0, y1, x1 = _norm_box_1000(it.get("bbox", []), W, H)
+        except (ValueError, TypeError):
+            continue
+        if (x1 - x0) < 1 or (y1 - y0) < 1:
+            continue
+        content = str(it.get("content", "") or "").strip()
+        style = str(it.get("style", "") or "").strip()
+        is_text = str(it.get("type", "")).lower() == "text"
+        prefix = _flux_text_id(content) if is_text else (
+            "character_" if str(it.get("type", "")).lower() == "character" else "object_"
+        )
+        counters[prefix] = counters.get(prefix, 0) + 1
+        rid = "%s%d" % (prefix, counters[prefix])
+        if is_text:
+            quoted = '"%s"' % content.replace('"', '\\"')
+            desc = ("%s reading %s" % (style, quoted)) if style else quoted
+        else:
+            desc = content
+        rows.append({
+            "id": rid,
+            "bbox": [int(round(v)) for v in (y0, x0, y1, x1)],
+            "desc": desc,
+        })
+    if not rows:
+        return caption
+    # 官方要求每个表 id 在全局 caption 中以 <id> 形式逐个引用；未出现则确定性地追加。
+    missing = " ".join("<%s>" % r["id"] for r in rows if ("<%s>" % r["id"]) not in caption)
+    if missing:
+        caption = (caption + " " + missing).strip()
+    return caption + " " + json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
+
+
 # --------------------------------------------------------------------------
 # Node
 # --------------------------------------------------------------------------
@@ -585,16 +708,19 @@ class HBoxReversePromptFromQwenVL:
     DESCRIPTION = (
         "框内内容反推：接 H_layoutBBox 的 boxes，人工画框定位后由 Qwen-VL 识别每个框里的内容"
         "（文字框逐字抄录+字体样式、物体/角色框写外观描述），并反推整体图像描述 caption；"
-        "输出通用布局 JSON、MOSS 生图 JSON 和整图 caption（画面类型+主体动作+背景+色调）。"
-        "用 GGUF + mmproj 本地推理，不下载模型。"
+        "输出通用布局 JSON、MOSS 生图 JSON、Ideogram 4.6 布局 JSON、FLUX 3 Klein Layout 单行格式"
+        "和整图 caption（画面类型+主体动作+背景+色调）。用 GGUF + mmproj 本地推理，不下载模型。"
     )
     CATEGORY = "⚙️ HXD/📝 Prompt"
     FUNCTION = "run"
-    RETURN_TYPES = ("STRING", "STRING", "STRING", "STRING", "STRING", "INT", "INT")
-    RETURN_NAMES = ("json", "moss_json", "raw_output", "summary", "caption", "width", "height")
+    RETURN_TYPES = ("STRING", "STRING", "STRING", "STRING", "STRING", "STRING", "STRING", "INT", "INT")
+    RETURN_NAMES = ("json", "moss_json", "flux3_json", "ideogram_json", "raw_output", "summary",
+                    "caption", "width", "height")
     OUTPUT_TOOLTIPS = (
         "通用布局 JSON：{canvas,caption:整体图像描述,items:[{id,type,bbox:[x,y,w,h] 0..1,content,style?,color}]}。",
-        "MOSS 生图格式 JSON：{summary.caption:整体描述,items:[label,caption(=字体样式),text(=原文),bbox yxyx],bbox_coord_space,bbox_format}，直连 MOSSImageLayoutPrompt。",
+        "MOSS 生图格式 JSON：{summary.caption:整体描述,items:[label,caption(=字体样式),text(=原文),bbox yxyx 中心化绝对像素],bbox_coord_space,bbox_format}，直连 H_MossImageLayoutPrompt / MOSSImageLayoutPrompt。",
+        "FLUX 3 Klein Layout 官方单行训练格式：全局 caption（含 <id> 引用）+ 空格 + [{id,bbox:[y_min,x_min,y_max,x_max] 0..1000,desc}]。",
+        "Ideogram 4.6 布局 JSON：{aspect_ratio,high_level_description,compositional_deconstruction:{background,elements:[{type,bbox:[y1,x1,y2,x2] 0..1000,desc,text?}]}}，对应官方 text_to_image_v1。",
         "Qwen 原始回答（含思考块），便于调试。",
         "人类可读的回填结果摘要。",
         "整体图像描述 caption：一整句概括画面类型/主题、主体及其动作姿态、背景元素、整体色调氛围；"
@@ -685,12 +811,13 @@ class HBoxReversePromptFromQwenVL:
                                     ),
                 }),
             },
+            "hidden": {"unique_id": "UNIQUE_ID"},
         }
 
     def run(self, boxes, image=None, gguf_model=None, output_lang=REVERSE_LANG_AUTO,
             max_new_tokens=2048, temperature=0.0, seed=0, seed_mode="固定",
             keep_loaded=False, gguf_n_ctx=8192, width=1024, height=1024, CLIP模型=None,
-            共享引擎=None, 遮蔽框外=True, 送模最长边=1536):
+            共享引擎=None, 遮蔽框外=True, 送模最长边=1536, unique_id=None):
         mask_on = bool(遮蔽框外)
         def _pos_int(v):
             try:
@@ -706,8 +833,10 @@ class HBoxReversePromptFromQwenVL:
             W, H = _pos_int(width) or 1024, _pos_int(height) or 1024
             canvas = "%d:%d" % (W, H)
             empty = json.dumps({"canvas": canvas, "caption": "", "items": []}, ensure_ascii=False)
-            moss_empty = _reverse_to_moss_layout({"canvas": canvas, "caption": "", "items": []})
-            return (empty, moss_empty, "", "No valid boxes found in input.", "", W, H)
+            blank = {"canvas": canvas, "caption": "", "items": []}
+            emit_dimensions(unique_id, W, H)
+            return (empty, _reverse_to_moss_layout(blank), _reverse_to_flux_layout(blank),
+                    _reverse_to_ideogram_layout(blank), "", "No valid boxes found in input.", "", W, H)
 
         # 画布尺寸真相：显式 width/height(>0) 优先 → image 真实尺寸 → 1024 兜底。
         # boxes 是 0..1 比例、与尺寸无关，故显式尺寸无需 resize image；只决定
@@ -801,7 +930,7 @@ class HBoxReversePromptFromQwenVL:
         full_by_id = {}                  # 阶段1（完整图）：object 框描述 / caption 专用
         qwen_caption = ""
         # 两阶段分流（v0.7.5）：两张图各有强项，按框类型各取所需，不新增调用。
-        #   阶段1 完整图 → caption + object 框（模糊图会把物体误判成 "no text"，实测 6/6 全空）
+        #   阶段1 完整图 → caption + object 框（模糊图易把物体误判成 "no text"）
         #   阶段2 遮蔽图 → text 框（放大后小字清晰、框外 YOUR LOGO 物理不可读）
         if mask_on and raw_caption:
             cap_data = _extract_json(raw_caption)
@@ -873,7 +1002,9 @@ class HBoxReversePromptFromQwenVL:
                     caption_note,
                     " | model not selected" if raw.startswith("NO_MODEL") else "",
                     " | 2-stage: caption/object=full, text=outside-masked" if mask_on else ""))
-        return (out_json, moss_json, raw, summary, caption_out, W, H)
+        emit_dimensions(unique_id, W, H)
+        return (out_json, moss_json, _reverse_to_flux_layout(result),
+                _reverse_to_ideogram_layout(result), raw, summary, caption_out, W, H)
 
 
 NODE_CLASS_MAPPINGS = {"HBoxReversePromptFromQwenVL": HBoxReversePromptFromQwenVL}

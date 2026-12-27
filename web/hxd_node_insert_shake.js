@@ -9,7 +9,7 @@
 //   - 直接 import ../../scripts/app.js；
 //   - 扩展名/设置 id/命令 id/快捷键命令全部加 HXD. 前缀，避免与将来安装的 KJNodes 冲突；
 //   - 激活键改为可配置修饰键（默认 Ctrl，兼容 Mac Command），不再占用 ComfyUI 键位绑定，
-//     避免与用户把 D 绑给 bypass 等自定义键位冲突；开发者原作默认 D，此处按需求调整；
+//     避免与把 D 绑给 bypass 等自定义键位冲突；
 //   - 默认值：Node Insert = hotkey（按住 Ctrl），Shake = 关闭（需设置开启）。
 import { app } from "../../scripts/app.js";
 

@@ -3,7 +3,7 @@ __pycache__/
 *.pyc
 *.pyo
 
-# 内部开发资料（不进对外仓库）
+# 开发元数据与构建产物
 .workdocs/
 .workbuddy/
 AGENTS.md
@@ -11,6 +11,6 @@ AGENTS.md
 *.whl
 *.miora
 
-# 用户资产（按现状保留在磁盘，是否随 GitHub 发布由用户逐项决定）
+# 工作流与模型资产
 workflows/
 models/

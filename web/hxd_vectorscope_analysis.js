@@ -3,15 +3,15 @@
 import { app } from "../../scripts/app.js";
 import { blitPixels, drawScopeGraticule, vectorscopePixels, vectorscopeFromRgba } from "./hxd_shared/scope_canvas.mjs";
 import { pixelsFromUrl } from "./hxd_shared/histogram.mjs";
-import { resolvePanelSource, watchPanelSource } from "./hxd_shared/panel_source.mjs?v=20261224c";
-import { attachLiveRefresh } from "./hxd_shared/live_refresh.mjs?v=20261224d";
+import { resolvePanelSource, watchPanelSource } from "./hxd_shared/panel_source.mjs?v=20261227a";
+import { attachLiveRefresh } from "./hxd_shared/live_refresh.mjs?v=20261227a";
 
+console.log("[HXD.VectorScopeAnalysis] v3 no-height-cap loaded");
 const NODE_TYPE = "H_VectorscopeAnalysis";
 const PANEL_WIDGET = "hxd_vs_panel";
 const BASE_H = 96;
 const LIVE_EXTRA_H = 54;
 
-console.log("[HXD.VectorScopeAnalysis] v3 no-height-cap loaded");
 
 const CSS = `
 .hxd-vs{font:11px/1.3 system-ui,sans-serif;color:var(--fg,#d8d8d8);padding:4px 6px 6px;}

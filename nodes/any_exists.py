@@ -173,18 +173,42 @@ class AnyExists:
         return (self._placeholder(input_type), False)
 
 
+class _LazyAnyInputs(dict):
+    """动态可选输入容器：任意 any / any_2 / any_3 ... 键都视为 lazy ANY。
+
+    只显式放入第一路 "any"，供前端生成初始单路插槽；后续路数由前端动态增删，
+    后端通过 __contains__ / __getitem__ 接受并声明为 lazy 输入。
+    与 AnySwitch 的 FlexibleOptionalInputType 同机制，额外带 lazy 标记。
+    """
+
+    def __init__(self):
+        super().__init__()
+        dict.__setitem__(self, "any", (ANY, {"lazy": True}))
+
+    def __getitem__(self, key):
+        if dict.__contains__(self, key):
+            return dict.__getitem__(self, key)
+        return (ANY, {"lazy": True})
+
+    def __contains__(self, key):
+        return True
+
+
 class RouteBlocker:
-    """开关 gate：Pass 透传并刷新快照；Block 冻结快照且不再拉取上游。"""
+    """多路开关 gate：Pass 透传并刷新各路快照；Block 冻结快照且不再拉取上游。"""
 
     DESCRIPTION = (
-        "路由阻断：用一个开关控制任意类型线路的通行，不必删连线。\n\n"
-        "Pass（block 关）：any 原样透传，并刷新本节点保存的快照。\n"
-        "Block（block 开）：只要本节点已有快照，就不再向 any 上游请求求值——上游不会"
-        "重新运算，节点直接输出保存的快照；只有第一次（还没有快照）才向上游取一次建立"
+        "路由阻断：用一个开关同时控制多路任意类型线路的通行，不必删连线。\n\n"
+        "入口/出口默认各 1 路，接入一路后会自动多出下一路空槽（N 入 N 出一一对应，"
+        "第 i 路入只从第 i 路出，单节点最多 16 路）；每路可接不同性质的链路（图像 / 遮罩 / "
+        "条件 / 字符串 / Latent / 模型等），插槽类型与颜色自动跟随上游实际连线。\n\n"
+        "Pass（block 关）：各路原样透传，并刷新各自保存的快照。\n"
+        "Block（block 开）：只要某路已有快照，就不再向该路上游请求求值——上游不会"
+        "重新运算，该路直接输出保存的快照；只有第一次（还没有快照）才向上游取一次建立"
         "快照。想让上游重算，把 block 切回 Pass 跑一次即可。\n\n"
         "block_mode 决定 Block 时向外输出什么：\n"
-        "“锁存上次结果”输出保存的快照（默认）；“仅输出空值”输出 None，下游自行处理；"
-        "“中断后续分支”用 ComfyUI 原生阻断器静默中断这条线（等同 Ctrl+M 禁用节点）；"
+        "“锁存上次结果”输出各路保存的快照（默认）；“仅输出空值”输出 None，下游自行处理；"
+        "“中断后续分支”用 ComfyUI 原生阻断器静默中断这些线（等同 Ctrl+M 禁用节点）；"
         "“硬阻断（不拉上游）”输出 None，且连第一次都不向上游请求——上游一次都不会执行，"
         "适合「H_Qwen 共享引擎加载器」这类有副作用的节点（用 CLIP 时彻底不让 GGUF 加载）。\n\n"
         "注意：前三档只阻止上游“重算”，首次 Block 仍会拉一次建初值；硬阻断档连首次也不拉。"
@@ -195,12 +219,13 @@ class RouteBlocker:
 
     _LATCH_MODE = "锁存上次结果"
     _HARD_MODE = "硬阻断（不拉上游）"
+    MAX_ROUTES = 16
 
     # 实例级快照：ComfyUI 对每个 node_id 缓存一个实例（execution.py caches.objects），
-    # 故实例属性可跨运行保持；每个阻断节点各自独立，互不串值。
+    # 故实例属性可跨运行保持；每个阻断节点、每个路各自独立，互不串值。
     def __init__(self):
-        self._latched = None
-        self._has_latched = False
+        self._latched = {}
+        self._has_latched = False  # 兼容旧代码读取
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -219,21 +244,61 @@ class RouteBlocker:
                     {"default": cls._LATCH_MODE},
                 ),
             },
-            "optional": {
-                # lazy：建执行图时不把上游拉进来，只有 check_lazy_status 主动请求才求值。
-                # 这是“锁存时上游不重复生成”的关键（graph.py 按 lazy 标记建依赖）。
-                "any": (ANY, {"lazy": True}),
-            }
+            "optional": _LazyAnyInputs(),
+            "hidden": {"prompt": "PROMPT", "unique_id": "UNIQUE_ID"},
         }
 
-    RETURN_TYPES = (ANY,)
-    RETURN_NAMES = ("any",)
+    RETURN_TYPES = (ANY,) * MAX_ROUTES
+    RETURN_NAMES = tuple("any" if i == 0 else f"any_{i + 1}" for i in range(MAX_ROUTES))
     FUNCTION = "route"
     CATEGORY = "⚙️ HXD/🔀 Logic & Flow"
 
     @classmethod
     def VALIDATE_INPUTS(cls, input_types):
         return True
+
+    @staticmethod
+    def _slot_name(index):
+        """0 -> 'any'（兼容旧工作流），1+ -> 'any_2' / 'any_3' ..."""
+        return "any" if index == 0 else f"any_{index + 1}"
+
+    @classmethod
+    def _slot_index(cls, name):
+        if name == "any":
+            return 0
+        if isinstance(name, str) and name.startswith("any_") and name[4:].isdigit():
+            return int(name[4:]) - 1
+        return None
+
+    @classmethod
+    def _used_outputs(cls, prompt, unique_id):
+        """扫描 prompt，找出下游实际引用了本节点的哪些输出路（0-based 索引集合）。"""
+        used = set()
+        if not isinstance(prompt, dict) or unique_id is None:
+            return used
+        uid = str(unique_id)
+        for nid, node in prompt.items():
+            if str(nid) == uid or not isinstance(node, dict):
+                continue
+            for value in (node.get("inputs") or {}).values():
+                if isinstance(value, (list, tuple)) and len(value) >= 2 and str(value[0]) == uid:
+                    try:
+                        idx = int(value[1])
+                        if 0 <= idx < cls.MAX_ROUTES:
+                            used.add(idx)
+                    except (TypeError, ValueError):
+                        pass
+        return used
+
+    @classmethod
+    def _active_indices(cls, kwargs):
+        used = cls._used_outputs(kwargs.get("prompt"), kwargs.get("unique_id"))
+        if used:
+            return sorted(used)
+        # prompt 缺失时兜底：按已到达的 any* 输入键推断路数，至少 1 路。
+        indices = [i for k, v in kwargs.items()
+                   if (i := cls._slot_index(k)) is not None and 0 <= i < cls.MAX_ROUTES and v is not None]
+        return sorted(set(indices)) or [0]
 
     @classmethod
     def _has_data(cls, value):
@@ -244,47 +309,60 @@ class RouteBlocker:
             return False
         return True
 
-    def check_lazy_status(self, any=None, block=False, block_mode="仅输出空值"):
-        """按需拉取 any：Block 且已有快照时不请求，硬阻断档连首次都不请求。"""
-        # 硬阻断：Block 时一次都不拉上游（包括尚无快照）——用于有副作用的加载器节点。
+    def check_lazy_status(self, **kwargs):
+        """按需拉取被下游引用的各路输入：Block 且已有快照的路不请求，硬阻断档全不请求。
+
+        只请求 prompt 中实际存在的 any* 键：前端尾部空输入槽不会产生 prompt 键，
+        若该路输出已连下游，请求不存在的键会让核心 make_input_strong_link 抛 NodeInputError。
+        """
+        block = kwargs.get("block", False)
+        block_mode = kwargs.get("block_mode", "仅输出空值")
         if block and block_mode == self._HARD_MODE:
             return []
-        # Pass：每次都拉，用于透传并刷新快照（任何 block_mode 都刷新）。
+        names = [self._slot_name(i) for i in self._active_indices(kwargs)]
+        names = [name for name in names if name in kwargs]
         if not block:
-            return ["any"]
-        # Block：已有快照 → 不拉 any，上游不重算；
-        #       还没有快照 → 拉一次建立初值，否则 Block 无值可吐。
-        if not self._has_latched:
-            return ["any"]
-        return []
+            return names
+        # Block：各路已有快照 → 不拉该路上游；尚无快照 → 拉一次建立初值。
+        return [name for name in names if name not in self._latched]
 
-    def route(self, any=None, block=False, block_mode="仅输出空值"):
+    def route(self, **kwargs):
+        block = kwargs.get("block", False)
+        block_mode = kwargs.get("block_mode", "仅输出空值")
+        indices = self._active_indices(kwargs)
+
         # 硬阻断：输出空值，且不触碰快照（切回 Pass 才恢复拉取 / 刷新）。
         if block and block_mode == self._HARD_MODE:
-            return (None,)
-        # 先把快照维护好：Pass 每次刷新；Block 首次（check_lazy_status 已拉一次）建初值。
-        if not block or not self._has_latched:
-            if self._has_data(any):
-                self._latched = any
-                self._has_latched = True
-            elif not block:
-                # Pass 收到空值：清掉旧快照，避免 Block 吐出过期结果。
-                self._latched = None
-                self._has_latched = False
+            return (None,) * len(self.RETURN_TYPES)
 
-        if not block:
-            return (any,)
-        # Block：无论哪一档 block_mode，都不再拉取上游，只决定向外输出什么。
-        if block_mode == "仅输出空值":
-            return (None,)
-        if block_mode == "中断后续分支" and isinstance(ExecutionBlocker, type):
-            return (ExecutionBlocker(None),)
-        # 锁存档 Block 且无有效快照：返回空串而非 None。
-        # 某些文本编码器（如核心 moss_image.py）直接对 text 调 .startswith()，
-        # None 会让整条链崩；空串对文本/字符串下游安全，对 ANY 出口同样是"无数据"。
-        if not self._has_latched:
-            return ("",)
-        return (self._latched,)
+        # 只处理被下游引用的路；未被引用的路不拉取、不刷新快照，输出填 None。
+        # 定长返回与静态 RETURN_TYPES 对齐，保证核心校验与执行期长度一致。
+        outputs = [None] * len(self.RETURN_TYPES)
+        for i in indices:
+            name = self._slot_name(i)
+            value = kwargs.get(name)
+            if not block or name not in self._latched:
+                if self._has_data(value):
+                    self._latched[name] = value
+                    self._has_latched = True
+                elif not block:
+                    # Pass 收到空值：清掉该路旧快照，避免 Block 吐出过期结果。
+                    self._latched.pop(name, None)
+
+            if not block:
+                outputs[i] = value
+            elif block_mode == "仅输出空值":
+                outputs[i] = None
+            elif block_mode == "中断后续分支" and isinstance(ExecutionBlocker, type):
+                outputs[i] = ExecutionBlocker(None)
+            elif name not in self._latched:
+                # 锁存档 Block 且无有效快照：返回空串而非 None。
+                # 某些文本编码器（如核心 moss_image.py）直接对 text 调 .startswith()，
+                # None 会让整条链崩；空串对文本/字符串下游安全，对 ANY 出口同样是"无数据"。
+                outputs[i] = ""
+            else:
+                outputs[i] = self._latched[name]
+        return tuple(outputs)
 
 
 NODE_CLASS_MAPPINGS = {

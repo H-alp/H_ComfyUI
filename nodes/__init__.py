@@ -36,9 +36,11 @@ from .enum_combo import NODE_CLASS_MAPPINGS as _ENUM, NODE_DISPLAY_NAME_MAPPINGS
 from .viggle_turbo_bridge import NODE_CLASS_MAPPINGS as _VIGGLE, NODE_DISPLAY_NAME_MAPPINGS as _VIGGLE_N
 from .qwen_text_encode import NODE_CLASS_MAPPINGS as _QWEN, NODE_DISPLAY_NAME_MAPPINGS as _QWEN_N
 from .h_qwen_prompt_optimizer import NODE_CLASS_MAPPINGS as _H_QWEN_OPT, NODE_DISPLAY_NAME_MAPPINGS as _H_QWEN_OPT_N
-# ComfyUI-MOSS-QwenVL-Layout 移植（MIT）：人工画框→Qwen-VL 逐框反推内容/文字样式/主体词，输出通用 JSON + MOSS 布局 JSON
+# ComfyUI-MOSS-QwenVL-Layout 移植（MIT）：人工画框→Qwen-VL 逐框反推内容/文字样式/主体词，
+# 输出通用 JSON + MOSS / Ideogram 4.6 / FLUX 3 Klein Layout 布局 JSON
 from .h_box_reverse_prompt import NODE_CLASS_MAPPINGS as _H_BOX_REV, NODE_DISPLAY_NAME_MAPPINGS as _H_BOX_REV_N
 from .h_moss_image_layout_prompt import NODE_CLASS_MAPPINGS as _H_MOSS, NODE_DISPLAY_NAME_MAPPINGS as _H_MOSS_N
+from .h_layout_prompt import NODE_CLASS_MAPPINGS as _H_LAYOUT, NODE_DISPLAY_NAME_MAPPINGS as _H_LAYOUT_N
 # 自研：Qwen llama.cpp 共享引擎池（加载器/卸载节点 + 多节点复用同一引擎实例）
 from .qwen_engine import NODE_CLASS_MAPPINGS as _QWEN_ENGINE, NODE_DISPLAY_NAME_MAPPINGS as _QWEN_ENGINE_N
 # YouMind 提示词库本地检索：输出风格锚点，接 Qwen 提示词优化器二次改写
@@ -111,6 +113,8 @@ from .h_vectorscope_analysis import NODE_CLASS_MAPPINGS as _H_VECTORSCOPE, NODE_
 from .sigma_resample import NODE_CLASS_MAPPINGS as _SIGMA_RESAMPLE, NODE_DISPLAY_NAME_MAPPINGS as _SIGMA_RESAMPLE_N
 # 自研：单图黑底白字标签（与图像拼接标签共用 helpers/image_label.py）
 from .h_label import NODE_CLASS_MAPPINGS as _H_LABEL, NODE_DISPLAY_NAME_MAPPINGS as _H_LABEL_N
+# 自研：Nuke Text 风格独立文字图层（内置 H_Transform 同款变换 + 字体路径管理）
+from .h_text import NODE_CLASS_MAPPINGS as _H_TEXT, NODE_DISPLAY_NAME_MAPPINGS as _H_TEXT_N
 
 NODE_CLASS_MAPPINGS = {}
 NODE_DISPLAY_NAME_MAPPINGS = {}
@@ -132,7 +136,7 @@ for _m, _n in ((_CROP, _CROP_N), (_INPAINT, _INPAINT_N), (_OUTPAINT, _OUTPAINT_N
                (_BACKDROP, _BACKDROP_N),
                (_ENUM, _ENUM_N), (_VIGGLE, _VIGGLE_N), (_QWEN, _QWEN_N),
                (_H_QWEN_OPT, _H_QWEN_OPT_N),
-               (_H_BOX_REV, _H_BOX_REV_N), (_H_MOSS, _H_MOSS_N),
+               (_H_BOX_REV, _H_BOX_REV_N), (_H_MOSS, _H_MOSS_N), (_H_LAYOUT, _H_LAYOUT_N),
                (_QWEN_ENGINE, _QWEN_ENGINE_N),
                (_PROMPT_LIB, _PROMPT_LIB_N),
                (_SYS_PROMPT, _SYS_PROMPT_N), (_DISPLAY, _DISPLAY_N),
@@ -156,7 +160,8 @@ for _m, _n in ((_CROP, _CROP_N), (_INPAINT, _INPAINT_N), (_OUTPAINT, _OUTPAINT_N
                (_H_COLOR_CORRECT, _H_COLOR_CORRECT_N), (_H_CURVE_GRADE, _H_CURVE_GRADE_N),
                (_H_HISTOGRAM, _H_HISTOGRAM_N),
                (_H_WAVEFORM, _H_WAVEFORM_N), (_H_VECTORSCOPE, _H_VECTORSCOPE_N),
-               (_SIGMA_RESAMPLE, _SIGMA_RESAMPLE_N), (_H_LABEL, _H_LABEL_N)):
+               (_SIGMA_RESAMPLE, _SIGMA_RESAMPLE_N), (_H_LABEL, _H_LABEL_N),
+               (_H_TEXT, _H_TEXT_N)):
     NODE_CLASS_MAPPINGS.update(_m)
     NODE_DISPLAY_NAME_MAPPINGS.update(_n)
 
@@ -203,7 +208,7 @@ _ZH_DISPLAY_NAMES = {
     "SaveImagePath": "H_Save_Image (path)",
     "SeedHXD": "随机种子",
     "SimpleMathHXD": "简易数学计算",
-    "SketchCanvas": "H_Painter",
+    "H_Painter": "H_Painter",
     "StringSelectorHXD": "字符串选择器",
     "Uncrop": "H_Image_Uncrop",
 }

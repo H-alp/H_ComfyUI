@@ -100,7 +100,7 @@ def _resolve(name, kind):
 def _conditioning_dirs():
     """返回 conditioning 来源目录（按顺序）：内置 TE 资产 + custom_nodes 下独立安装的 TE-Speed-SeedVR2。
 
-    独立插件（如放在禁闭2 的那份）移入 custom_nodes 即可被本 loader 发现，
+    独立插件移入 custom_nodes 即可被本 loader 发现，
     读它的 pos_emb.pt / neg_emb.pt，无需把二进制塞回本插件。目录名匹配不区分
     大小写前缀，且用 __file__ 相对推导 custom_nodes，不写死盘符。
     """

@@ -71,7 +71,8 @@ class Sketch:
         # 蒙版 = 标注 mask ∪ 像素笔迹（source 恒 union）；旧工作流无 paint 时逐位一致。
         # 顶层 blur 只羽化矢量标注 MASK；彩色标注（render_layers）保持锐利。
         # .get 兜底：老版 parse_state 无 blur 键时零回归。
-        mask_np = build_final_mask(width, height, marks, paint, state.get("blur", 0.0))
+        mask_np = build_final_mask(width, height, marks, paint, state.get("blur", 0.0),
+                                   fill_holes=state.get("fill_holes", False))
         mask = torch.from_numpy(np.ascontiguousarray(mask_np)).to(device=img.device).unsqueeze(0).repeat(batch, 1, 1)
         # 「提示词：关」只清空 prompt，遮罩/图像照常输出（画蒙版不需要提示词）
         prompt = build_prompt(marks, state["remove_marks"]) if state["prompt_on"] else ""
@@ -81,7 +82,7 @@ class Sketch:
         return panel_ui(image, unique_id, result, out_image=out)
 
 
-class SketchCanvas(Sketch):
+class HPainter(Sketch):
     """节点内嵌画板版；算法与 Sketch 完全一致，差异只在前端交互。
 
     独立子类而非映射到同一个类对象，避免 V1 schema 缓存/校验按类名去重时的边缘问题。
@@ -91,6 +92,6 @@ class SketchCanvas(Sketch):
     pass
 
 
-# 旧弹窗版 Sketch 不再注册（前端界面作为资产保留）；画板版 SketchCanvas(H_Painter) 继续提供。
-NODE_CLASS_MAPPINGS = {"SketchCanvas": SketchCanvas}
-NODE_DISPLAY_NAME_MAPPINGS = {"SketchCanvas": "H_Painter"}
+# 旧弹窗版 Sketch 不再注册（前端界面作为资产保留）；画板版 H_Painter 继续提供。
+NODE_CLASS_MAPPINGS = {"H_Painter": HPainter}
+NODE_DISPLAY_NAME_MAPPINGS = {"H_Painter": "H_Painter"}

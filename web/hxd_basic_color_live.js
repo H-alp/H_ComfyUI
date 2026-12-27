@@ -2,7 +2,7 @@
 // 按钮 + 状态栏置顶在参数顶部；参数写回后防抖局部重跑本链，默认关，
 // 且由 hxd_shared/live_refresh.mjs 统一在执行下一条命令 / 保存 / 重开工作流时关闭。
 import { app } from "../../scripts/app.js";
-import { attachLiveRefresh } from "./hxd_shared/live_refresh.mjs?v=20261224d";
+import { attachLiveRefresh } from "./hxd_shared/live_refresh.mjs?v=20261227a";
 
 console.log("[HXD.BasicColorLive] v3 relaxed-exit loaded");
 

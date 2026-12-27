@@ -39,9 +39,10 @@ function injectCSS() {
   style.id = STYLE_ID;
   style.textContent = `
 :root{--hxd-sf-blue:${blue};}
-/* 隐藏官方底部进入按钮，由右下角 + 号接管；官方 footer 容器一并收起 */
-.lg-node > .isolate:has(> [data-testid="subgraph-enter-button"]){display:none !important;}
-.lg-node [data-testid="subgraph-enter-button"]{display:none !important;}
+/* 官方底部「错误诊断 / 进入子图」按钮保持可见；+ 号在 footer 上方避让 */
+.lg-node:has(> .isolate:has(> [data-testid="subgraph-enter-button"])) .${BTN_CLASS}{
+  bottom:48px !important;
+}
 .lg-node .${BTN_CLASS}{
   position:absolute !important;
   right:-10px !important;
@@ -118,6 +119,20 @@ function findNodeByDomId(domId) {
   return nodes.find((n) => String(n.id) === tail) || null;
 }
 
+// LiteGraph 新版把 LGraphCanvas.active_canvas 设为只读 getter（setter 已弃用为空操作），
+// 构造画布时直接把静态字段 _activeCanvas 写成 this。旧版没有 _activeCanvas，可直接写 active_canvas。
+function getLitegraphActive(Ctor) {
+  if (!Ctor) return undefined;
+  try { return Ctor._activeCanvas !== undefined ? Ctor._activeCanvas : Ctor.active_canvas; } catch (_e) { return undefined; }
+}
+function setLitegraphActive(Ctor, c) {
+  if (!Ctor || !c) return;
+  try {
+    if (Object.prototype.hasOwnProperty.call(Ctor, "_activeCanvas")) Ctor._activeCanvas = c;
+    else Ctor.active_canvas = c;
+  } catch (_e) {}
+}
+
 // 同步作用域内临时把全局交互焦点切到浮窗：关 Vue 节点模式、左键空白改框选、
 // active_canvas 指向浮窗（官方 showSearchBox / 创建节点 / 连线菜单都读它）。
 // JS 单线程保证主画布 rAF、Vue DOM 层与全局菜单全程看不到改动，主画布外观与行为完全不变。
@@ -127,14 +142,14 @@ function withClassic(fn, c) {
   const prevVue = lg?.vueNodesMode;
   const prevBehavior = lg?.leftMouseClickBehavior;
   const prevReleaseMenu = lg?.release_link_on_empty_shows_menu;
-  const prevActive = Ctor?.active_canvas;
+  const prevActive = getLitegraphActive(Ctor);
   const prevFloatCtx = globalThis.__hxdActiveFloatCanvas;
   if (lg) {
     lg.vueNodesMode = false;
     lg.leftMouseClickBehavior = "select";
     lg.release_link_on_empty_shows_menu = true; // Vue 模式全局关掉了拉线空白释放菜单，浮窗内临时恢复
   }
-  if (Ctor && c) Ctor.active_canvas = c;
+  if (Ctor && c) setLitegraphActive(Ctor, c);
   globalThis.__hxdActiveFloatCanvas = c;
   try { return fn(); } finally {
     if (lg) {
@@ -142,11 +157,11 @@ function withClassic(fn, c) {
       lg.leftMouseClickBehavior = prevBehavior;
       lg.release_link_on_empty_shows_menu = prevReleaseMenu;
     }
-    // 若切入浮窗前 active_canvas 已指向失效画布（如图被 detach 后 graph=null），
+    // 若切入浮窗前 active 已指向失效画布（如图被 detach 后 graph=null），
     // 还原时交还主画布；否则官方 LGraphCanvas.onMenuAdd 读空 graph 会直接 return。
     if (Ctor) {
       const validPrev = prevActive && (typeof prevActive !== "object" || prevActive.graph);
-      Ctor.active_canvas = validPrev ? prevActive : (globalThis.app?.canvas || prevActive);
+      setLitegraphActive(Ctor, validPrev ? prevActive : (globalThis.app?.canvas || prevActive));
     }
     globalThis.__hxdActiveFloatCanvas = prevFloatCtx;
   }
@@ -363,6 +378,60 @@ function moveFloatSlot(c, ioNode, slot, delta) {
   return idx >= 0 ? reorderFloatSlot(c, ioNode, idx, idx + delta) : false;
 }
 
+// 主画布节点面板改名走官方 renameWidget：只写宿主 input.label 与 widgetValue store，
+// 不写 subgraph.inputs[i].label，浮窗里的 IO 节点读 displayName 仍显示旧名。
+// 以下三个函数补齐宿主面板 ↔ 子图定义的标签双向同步。
+function hostNodesOf(subgraph) {
+  const slots = subgraph?.inputs || [];
+  return (subgraph?.rootGraph?._nodes || []).filter((n) =>
+    n && (n.subgraph === subgraph || n.type === subgraph?.id
+      || (n.inputs || []).some((i) => i?._subgraphSlot && slots.includes(i._subgraphSlot))));
+}
+
+function syncHostLabelToSubgraph(subgraph, host) {
+  const list = subgraph?.inputs || [];
+  const hostInputs = host?.inputs || [];
+  let changed = false;
+  for (const sgIn of list) {
+    const hIn = hostInputs.find((i) => i?._subgraphSlot === sgIn)
+      || (sgIn?.id != null && hostInputs.find((i) => i?._subgraphSlot?.id === sgIn.id));
+    if (!hIn || hIn.label === sgIn.label) continue;
+    sgIn.label = hIn.label;
+    changed = true;
+  }
+  return changed;
+}
+
+function syncSubgraphLabelToHost(subgraph, slot, name, store) {
+  if (!subgraph || !slot) return false;
+  let changed = false;
+  for (const host of hostNodesOf(subgraph)) {
+    const hIn = (host.inputs || []).find((i) =>
+      i?._subgraphSlot === slot || (slot?.id != null && i?._subgraphSlot?.id === slot.id));
+    if (!hIn) continue;
+    if (hIn.label !== name) { hIn.label = name; changed = true; }
+    if (hIn.widgetId && store?.setLabel) store.setLabel(hIn.widgetId, name);
+    host.invalidatePromotedViews?.();
+    host.setDirtyCanvas?.(true, true);
+  }
+  return changed;
+}
+
+function installHostLabelSync(subgraph, getState) {
+  const events = subgraph?.rootGraph?.events;
+  if (typeof events?.addEventListener !== "function") return null;
+  const handler = (e) => {
+    const s = getState?.();
+    if (!s || s.subgraph !== subgraph) return;
+    const detail = e?.detail || {};
+    const host = hostNodesOf(subgraph).find((n) => n?.id === detail.nodeId);
+    if (!host) return;
+    if (syncHostLabelToSubgraph(subgraph, host)) s.floatCanvas?.setDirty?.(true, true);
+  };
+  events.addEventListener("node:slot-label:changed", handler);
+  return () => events.removeEventListener("node:slot-label:changed", handler);
+}
+
 // 子图输入/输出边界节点（SubgraphInputNode / SubgraphOutputNode）的右键不走
 // LGraphCanvas.processContextMenu，而是 SubgraphIONodeBase.showSlotContextMenu。
 function showFloatSlotMenu(c, ioNode, slot, event) {
@@ -380,7 +449,14 @@ function showFloatSlotMenu(c, ioNode, slot, event) {
       callback: () => {
         if (typeof c.prompt === "function") {
           c.prompt("插槽名称", slot.displayName || slot.name || "", (v) => {
-            if (v) ioNode.renameSlot?.(slot, v);
+            if (!v) return;
+            ioNode.renameSlot?.(slot, v);
+            withClassic(() => {
+              const pinia = globalThis.document?.querySelector?.("#vue-app")
+                ?.__vue_app__?.config?.globalProperties?.$pinia;
+              syncSubgraphLabelToHost(c.graph, slot, v, pinia?._s?.get?.("widgetValue"));
+            }, c);
+            c.setDirty?.(true, true);
           }, event);
         } else ioNode._promptForSlotRename?.(slot, event);
       },
@@ -534,6 +610,25 @@ function showFloatNewSearch(c, event, fallback) {
   }
 }
 
+// 节点模式常量（LiteGraph 事件模式：0 正常 / 2 禁用 NEVER / 4 绕过 BYPASS）
+const NODE_MODE_ALWAYS = 0, NODE_MODE_NEVER = 2, NODE_MODE_BYPASS = 4;
+
+// 切换浮窗所选节点模式（官方 toggleSelectedNodesMode 语义：已全部是目标模式则恢复正常）。
+// fallbackNode 供右键菜单使用：右键未选中的节点时只作用于该节点。
+function toggleFloatNodesMode(c, mode, fallbackNode) {
+  const sel = [...(c?.selectedItems || [])].filter((n) => n && typeof n === "object" && "mode" in n);
+  const targets = fallbackNode && !sel.includes(fallbackNode)
+    ? [fallbackNode]
+    : (sel.length ? sel : (fallbackNode ? [fallbackNode] : []));
+  if (!targets.length) return;
+  const next = targets.every((n) => n.mode === mode) ? NODE_MODE_ALWAYS : mode;
+  try { c.graph?.beforeChange?.(); } catch (_e) {}
+  for (const n of targets) n.mode = next;
+  try { c.graph?.afterChange?.(); } catch (_e) {}
+  try { c.graph?.change?.(); } catch (_e) {}
+  c.setDirty?.(true, true);
+}
+
 // 浮窗原生右键菜单：优先复用官方 getCanvasMenuOptions / getNodeMenuOptions
 // （已被 ComfyUI useContextMenuTranslation 包装，含「添加节点 → 分类」级联菜单、
 // 扩展菜单项与中文翻译，与主画布及拉线上下文菜单一致）；所有回调都在 withClassic
@@ -562,6 +657,24 @@ function showFloatMenu(c, node, event) {
     official = wrap(node ? c.getNodeMenuOptions?.(node) : c.getCanvasMenuOptions?.());
   } catch (_e) { official = null; }
   if (Array.isArray(official) && official.length) {
+    if (node) {
+      // Vue 节点模式下官方菜单默认项（绕过/禁用等）由 Vue 菜单层提供，经典浮窗菜单需自行补齐
+      const hasItem = (re) => official.some((it) => it && typeof it === "object" && re.test(String(it.content || "")));
+      const nodeOps = [];
+      if (!hasItem(/bypass|绕过/i)) {
+        nodeOps.push({
+          content: node.mode === NODE_MODE_BYPASS ? "取消绕过节点" : "绕过节点（Bypass）",
+          callback: () => toggleFloatNodesMode(c, NODE_MODE_BYPASS, node),
+        });
+      }
+      if (!hasItem(/mute|禁用|静音/i)) {
+        nodeOps.push({
+          content: node.mode === NODE_MODE_NEVER ? "取消禁用节点" : "禁用节点（Mute）",
+          callback: () => toggleFloatNodesMode(c, NODE_MODE_NEVER, node),
+        });
+      }
+      if (nodeOps.length) official.unshift(...nodeOps, null);
+    }
     if (c.linkConnector?.isConnecting) {
       official.unshift({ content: "取消当前连线", callback: () => c.linkConnector.reset() }, null);
     }
@@ -614,11 +727,11 @@ function showFloatMenu(c, node, event) {
       sg?.add?.(clone);
       c.setDirty?.(true, true);
     });
-    const off = lg.NEVER ?? 4, on = lg.ALWAYS ?? 2;
-    add(node.mode === off ? "启用节点" : "绕过节点（Bypass）", () => {
-      node.mode = node.mode === off ? on : off;
-      sg?.change?.();
-      c.setDirty?.(true, true);
+    add(node.mode === NODE_MODE_BYPASS ? "取消绕过节点" : "绕过节点（Bypass）", () => {
+      toggleFloatNodesMode(c, NODE_MODE_BYPASS, node);
+    });
+    add(node.mode === NODE_MODE_NEVER ? "取消禁用节点" : "禁用节点（Mute）", () => {
+      toggleFloatNodesMode(c, NODE_MODE_NEVER, node);
     });
     items.push(null);
   }
@@ -760,6 +873,17 @@ function installFloatKeys(c, canvasEl) {
     } else if (e.key === "Escape" && c.linkConnector?.isConnecting) {
       e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation?.();
       withClassic(() => c.linkConnector.reset(), c);
+    } else if ((e.ctrlKey || e.metaKey) && !e.altKey
+      && (e.code === "KeyB" || String(e.key || "").toLowerCase() === "b")) {
+      // 官方 Ctrl+B 快捷键只绑定在主画布容器上，且按主画布选区执行；浮窗内自行处理本画布选区
+      if (!c.selectedItems?.size) return;
+      e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation?.();
+      withClassic(() => toggleFloatNodesMode(c, NODE_MODE_BYPASS), c);
+    } else if ((e.ctrlKey || e.metaKey) && !e.altKey
+      && (e.code === "KeyM" || String(e.key || "").toLowerCase() === "m")) {
+      if (!c.selectedItems?.size) return;
+      e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation?.();
+      withClassic(() => toggleFloatNodesMode(c, NODE_MODE_NEVER), c);
     } else if (e.key === "F10" && e.shiftKey) {
       e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation?.();
       const r = canvasEl.getBoundingClientRect();
@@ -807,6 +931,16 @@ function patchFloatCanvas(c) {
     c.showSearchBox = (ev, opts) =>
       showFloatNewSearch(c, ev, () => withClassic(() => classicSearch(ev, opts), c));
   }
+  // 浮窗不保留待点击确认的幽灵（ghost placement）节点：搜索创建后立即落定并清除 flags.ghost。
+  // 否则关闭浮窗时 unbindEvents 会以 finalizeGhostPlacement(true) 把刚创建的节点当取消移除。
+  if (typeof c.startGhostPlacement === "function" && !c._hxdSfGhostWrapped) {
+    const origStartGhost = c.startGhostPlacement.bind(c);
+    c._hxdSfGhostWrapped = true;
+    c.startGhostPlacement = (node, dragEvent) => withClassic(() => {
+      origStartGhost(node, dragEvent);
+      try { c.finalizeGhostPlacement?.(false); } catch (_e) {}
+    }, c);
+  }
   // 与 GraphView.cancelNextReset 等价：连线释放到空白时同时拦住两步清线，
   // 让连线吸附在释放点保持可见直到上下文菜单关闭。
   // ① dropped-on-canvas 的 preventDefault 阻止 dropOnNothing 的 disconnectLinks()；
@@ -815,11 +949,34 @@ function patchFloatCanvas(c) {
   const lc = c.linkConnector;
   if (lc?.events?.addEventListener && !lc._hxdSfDropHook) {
     const preventReset = (ev) => ev.preventDefault?.();
+    const clearPreventReset = () => {
+      lc.events.removeEventListener("reset", preventReset);
+      if (lc._hxdSfPreventReset === preventReset) lc._hxdSfPreventReset = null;
+    };
     const onDrop = (e) => {
       if (_state?.floatCanvas !== c || lc.state?.connectingTo === undefined) return;
+      const now = () => globalThis.performance?.now?.() ?? Date.now();
+      // 官方 LGraphCanvas 的 dropped-on-canvas 监听器早于本钩子执行。
+      // Vue 侧 watchEffect 会把全局 release_link_on_empty_shows_menu 写死为 false，
+      // 一旦官方因此没弹菜单，这里补弹，避免「菜单没出却拦住 reset」留下脏连线。
+      if (c._hxdSfMenuWrapped && !(c._hxdSfMenuAt && now() - c._hxdSfMenuAt < 80)) {
+        const first = lc.renderLinks?.[0];
+        if (first?.node && first?.fromSlot) {
+          const ev = { ...(e.detail || {}), preventDefault() {}, stopPropagation() {} };
+          const opts = lc.state?.connectingTo === "input"
+            ? { nodeTo: first.node, slotTo: first.fromSlot, e: ev, afterRerouteId: first.fromReroute?.id }
+            : { nodeFrom: first.node, slotFrom: first.fromSlot, e: ev, afterRerouteId: first.fromReroute?.id };
+          withClassic(() => c.showConnectionMenu(opts), c);
+        }
+      }
+      // 只有菜单确实弹出时才保线并拦住紧随其后的 pointer.finally → reset
+      if (c._hxdSfMenuWrapped && !c._hxdSfMenuOk) {
+        clearPreventReset();
+        return;
+      }
       e.preventDefault?.();
       if (lc.state) lc.state.snapLinksPos = [e.detail?.canvasX ?? 0, e.detail?.canvasY ?? 0];
-      lc.events.removeEventListener("reset", preventReset);
+      clearPreventReset();
       lc.events.addEventListener("reset", preventReset, { once: true });
       lc._hxdSfPreventReset = preventReset;
       c.setDirty?.(true, true);
@@ -830,8 +987,11 @@ function patchFloatCanvas(c) {
   }
   if (typeof c.showConnectionMenu === "function") {
     const origConnMenu = c.showConnectionMenu.bind(c);
+    c._hxdSfMenuWrapped = true;
     c.showConnectionMenu = (...args) => withClassic(() => {
       const menu = origConnMenu(...args);
+      c._hxdSfMenuAt = globalThis.performance?.now?.() ?? Date.now();
+      c._hxdSfMenuOk = !!menu;
       if (!menu) {
         const lc = c.linkConnector;
         if (lc?._hxdSfPreventReset) {
@@ -865,6 +1025,7 @@ function patchFloatCanvas(c) {
               lc.events?.removeEventListener?.("reset", lc._hxdSfPreventReset);
               lc._hxdSfPreventReset = null;
             }
+            c._hxdSfMenuOk = false;
             lc?.reset?.(true);
             c.setDirty?.(true, true);
           } catch (_e) {}
@@ -1072,8 +1233,9 @@ function closeFloat() {
   if (globalThis.__hxdBackdropFloatCanvas === s.floatCanvas) delete globalThis.__hxdBackdropFloatCanvas;
   try {
     const Ctor = app.canvas?.constructor;
-    if (Ctor && (Ctor.active_canvas === s.floatCanvas || !Ctor.active_canvas?.graph)) {
-      Ctor.active_canvas = app.canvas;
+    const cur = getLitegraphActive(Ctor);
+    if (Ctor && (cur === s.floatCanvas || !cur?.graph)) {
+      setLitegraphActive(Ctor, app.canvas);
     }
     if (globalThis.__hxdActiveFloatCanvas === s.floatCanvas) delete globalThis.__hxdActiveFloatCanvas;
   } catch (_e) {}
@@ -1091,6 +1253,7 @@ function closeFloat() {
   } catch (_e) {}
   try { s.uninstallKeys?.(); } catch (_e) {}
   try { s.uninstallIoMenu?.(); } catch (_e) {}
+  try { s.uninstallHostLabelSync?.(); } catch (_e) {}
   try { s.floatCanvas?.unbindEvents?.(); } catch (_e) {}
   try { restoreDomWidgets(s.domWidgets); } catch (_e) {}
   try { unpatchIoNodeMenus(s.patchedIo); } catch (_e) {}
@@ -1199,10 +1362,14 @@ function openFloat(node, domEl) {
   _state.floatCanvas = floatCanvas;
   _state.prevPrimary = prevPrimary;
   globalThis.__hxdBackdropFloatCanvas = floatCanvas;
+  // 构造第二画布会把静态 active_canvas 抢到浮窗，浮窗交互只在 withClassic 内临时切换，
+  // 常态必须归还主画布，否则主画布 Vue 拉线 / 菜单会全部查错画布。
+  setLitegraphActive(CanvasCtor, app.canvas || floatCanvas);
   patchFloatCanvas(floatCanvas);
   _state.patchedIo = patchIoNodeMenus(floatCanvas);
   _state.uninstallIoMenu = installFloatIoMenu(floatCanvas, canvasEl);
   _state.uninstallKeys = installFloatKeys(floatCanvas, canvasEl);
+  _state.uninstallHostLabelSync = installHostLabelSync(subgraph, () => _state);
   floatCanvas.resize();
   floatCanvas.draw?.(true, true); // 让节点先 arrange 出真实尺寸再 fit
   fitSubgraph(canvasEl, floatCanvas, subgraph);

@@ -5,10 +5,11 @@
 // 手动「重新加载」走局部执行（只跑本画板所在链，非全局 run）；
 // 拖框后即时写回 widget（不用点应用）。
 import { app } from "../../scripts/app.js";
+import { hxdAttachRefineButton } from "./hxd_shared/refine_core.mjs?v=20261227a";
 import { api } from "../../scripts/api.js";
 import {
   resolvePanelSource, watchPanelSource, scheduleRefresh, runWorkflowOnce,
-} from "./hxd_shared/panel_source.mjs?v=20261224c";
+} from "./hxd_shared/panel_source.mjs?v=20261227a";
 
 const NODE_TYPE = "Crop";
 const W = "hxd_crop_canvas";
@@ -114,7 +115,7 @@ function setWidgetValue(widget, node, value) {
   widget.callback?.(value);
 }
 
-/* ---- 图源（与 OutpaintCanvas / SketchCanvas 同构） ---- */
+/* ---- 图源（与 OutpaintCanvas / H_Painter 同构） ---- */
 const loaderSubscriptions = new WeakMap();
 function subscribeLoader(loader, notify) {
   if (!loader) return () => {};
@@ -254,6 +255,7 @@ function createPreview(node) {
   const fit = document.createElement("button"); fit.type = "button"; fit.textContent = "适应"; fit.title = "适应窗口（100%）";
   const reload = document.createElement("button"); reload.type = "button"; reload.textContent = "重新加载"; reload.title = "仅局部重跑画板所在链，让当前裁剪框生效并刷新图像";
   bar.append(align, swap, full, zout, zin, fit, reload);
+  hxdAttachRefineButton(bar, reload, node);
   const status = document.createElement("span"); status.className = "hxd-crop-status"; bar.append(status);
 
   // 固定高度下限要容得下 viewport(min 220) + bar(~30) + inputs(~30) ≈ 280。
@@ -369,6 +371,15 @@ function createPreview(node) {
       ["ml", rx, ry + rh / 2], ["mr", rx + rw, ry + rh / 2],
       ["bl", rx, ry + rh], ["bc", rx + rw / 2, ry + rh], ["br", rx + rw, ry + rh],
     ].map(([id, x, y]) => ({ id, x, y }));
+  }
+  // 拖动/平移合并到每帧一次重绘，避免 pointermove 高频逐事件全画布绘制。
+  let _drawQueued = false;
+  function requestDraw() {
+    if (state.disposed || _drawQueued) return;
+    _drawQueued = true;
+    const flush = () => { _drawQueued = false; draw(); };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(flush);
+    else flush();
   }
   function draw() {
     if (state.disposed) return;
@@ -586,7 +597,7 @@ function createPreview(node) {
     e.stopPropagation();
     if (state.panning && state.lastPan) {
       state.panX += e.clientX - state.lastPan.x; state.panY += e.clientY - state.lastPan.y;
-      state.lastPan = { x: e.clientX, y: e.clientY }; draw(); return;
+      state.lastPan = { x: e.clientX, y: e.clientY }; requestDraw(); return;
     }
     // 与 InpaintCrop 一致：进入画板即置位，供空格平移判定（空格按下需在画板内）
     state.inside = true;
@@ -631,7 +642,7 @@ function createPreview(node) {
       nh = Math.max(1, Math.min(Math.abs(nh), state.ih - ny));
       state.x = nx; state.y = ny; state.w = nw; state.h = nh;
     }
-    draw();
+    requestDraw();
   });
   const finishDrag = () => {
     state.panning = false; state.lastPan = null;

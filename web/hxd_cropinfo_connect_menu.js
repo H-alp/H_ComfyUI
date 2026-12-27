@@ -84,10 +84,12 @@ app.registerExtension({
       };
       LiteGraph.ContextMenu.prototype = OrigCM.prototype;
 
-      const result = origShowConnectionMenu(optPass);
-      LiteGraph.ContextMenu = OrigCM;
-      interceptActive = false;
-      return result;
+      try {
+        return origShowConnectionMenu(optPass);
+      } finally {
+        LiteGraph.ContextMenu = OrigCM;
+        interceptActive = false;
+      }
     };
   },
 });

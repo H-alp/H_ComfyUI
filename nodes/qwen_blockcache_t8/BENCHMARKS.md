@@ -60,7 +60,7 @@ Sol defaults to `enabled=false`; the Block and Spectrum workflows bypass it. Lar
 
 ### Serial 1024 Sol follow-up / 1024 串行复测
 
-2026-09-23，用户指定 1024 后完成：5 步 Sol 检查、Kitchen 25 步、Sol 25 步、Kitchen 25 步复测、真实浏览器画布 Sol 25 步。每项结束卸载模型并释放缓存，再开始下一项。全部成功，无重启；结束后关闭专用测试服务。
+2026-09-23 的 1024 串行复测：5 步 Sol 检查、Kitchen 25 步、Sol 25 步、Kitchen 25 步复测、真实浏览器画布 Sol 25 步。每项结束卸载模型并释放缓存，再开始下一项。全部成功，无重启；结束后关闭专用测试服务。
 
 Same hardware, weights, prompt, seed and sampler as above, but **different server flags**: `--reserve-vram 5 --vram-headroom 3 --disable-comfy-compiler --preview-method none`. Core compilation/CUDA graphs were disabled for this follow-up, not Sol's compiled kernel. Do not compare these timings directly with the earlier table or extrapolate to default compiler settings or 2048. Sol: `enabled=true`, `min_tokens=4096`, `tau=1.0`, window `0.15–0.85`; no Block/Spectrum. The node's production defaults remain unchanged.
 

@@ -51,8 +51,26 @@ function newId() { return "hxd_" + Date.now().toString(36) + "_" + (newId._n = (
 
 // 当前参与绘制/交互的画布：主画布 app.canvas，浮窗打开时由 __hxdBackdropDrawForCanvas 临时切换
 let _canvasOverride = null;
-function activeCanvas() { return _canvasOverride || globalThis.__hxdActiveFloatCanvas || app.canvas; }
+function activeCanvas() {
+  if (_canvasOverride) return _canvasOverride;
+  const f = globalThis.__hxdActiveFloatCanvas;
+  // 浮窗已关闭（__hxdBackdropFloatCanvas 已清）或其图已 detach 时，不得再据它取图，
+  // 否则主画布画背板会读到错误/空图，表现为「背板突然全部消失，刷新页面才恢复」。
+  if (f && (!f.graph || globalThis.__hxdBackdropFloatCanvas !== f)) return app.canvas;
+  return f || app.canvas;
+}
 function curGraph() { return activeCanvas()?.graph || app.graph; }
+// 交互事件所属画布：落在子图浮窗 canvas 上时取浮窗，否则取主画布
+function eventCanvas(e) {
+  const f = globalThis.__hxdBackdropFloatCanvas;
+  if (f?.canvas && e?.target === f.canvas) return f;
+  return app.canvas;
+}
+function withEventCanvas(e, fn) {
+  const prev = _canvasOverride;
+  _canvasOverride = eventCanvas(e);
+  try { return fn(); } finally { _canvasOverride = prev; }
+}
 function ensureGroups() {
   const g = curGraph();
   if (!g) return [];
@@ -67,7 +85,7 @@ function gBodyColor(g) { return g.bodyColor || g.color || DEF_BODY; }
 function gTitleAlpha(g) { return Number.isFinite(g.titleAlpha) ? g.titleAlpha : DEF_TITLE_A; }
 function gBodyAlpha(g) { return Number.isFinite(g.bodyAlpha) ? g.bodyAlpha : DEF_BODY_A; }
 function gFontSize(g) { return Number.isFinite(g.font) ? Math.max(10, Math.min(64, g.font)) : DEF_FONT; }
-// Markdown 标题放大系数：一级标题明显大于正文（用户反馈 # 偏小）。render 与高度估算共用同一处，避免数值漂移。
+// Markdown 标题放大系数：一级标题明显大于正文。render 与高度估算共用同一处，避免数值漂移。
 function headingScale(lvl) { return lvl === 1 ? 1.9 : lvl === 2 ? 1.5 : lvl === 3 ? 1.2 : 1; }
 // 头部条略加高：容纳右端 Z Order 数字框 + 上下箭头，按钮与标题留白更从容
 function headerH(g) { return Math.round(Math.max(30, gFontSize(g) + 20)); }
@@ -122,14 +140,14 @@ function systemAccent() {
 
 // ---- 坐标 / 网格 ----
 function screenToGraph(clientX, clientY) {
-  const c = app.canvas, el = c?.canvas, ds = c?.ds;
+  const c = activeCanvas(), el = c?.canvas, ds = c?.ds;
   if (!el || !ds) return null;
   const r = el.getBoundingClientRect();
   const scale = ds.scale || 1, off = ds.offset || [0, 0];
   return [(clientX - r.left) / scale - off[0], (clientY - r.top) / scale - off[1]];
 }
 function rectToPage(rx, ry, rw, rh) {
-  const c = app.canvas, el = c?.canvas, ds = c?.ds;
+  const c = activeCanvas(), el = c?.canvas, ds = c?.ds;
   const r = el?.getBoundingClientRect?.() || { left: 0, top: 0 };
   const s = ds?.scale || 1, ox = ds?.offset?.[0] || 0, oy = ds?.offset?.[1] || 0;
   // 与 screenToGraph 互逆：graph = (screen-left)/scale - offset ⇒ screen = left + (graph+offset)*scale
@@ -137,7 +155,7 @@ function rectToPage(rx, ry, rw, rh) {
 }
 function viewportCenterWorld() {
   try {
-    const c = app.canvas, el = c?.canvas, ds = c?.ds;
+    const c = activeCanvas(), el = c?.canvas, ds = c?.ds;
     const w = el?.clientWidth || window.innerWidth, h = el?.clientHeight || window.innerHeight;
     if (c?.convertScreenToCanvas) { const p = c.convertScreenToCanvas([w / 2, h / 2]); if (hasXY(p)) return [p[0], p[1]]; }
     if (ds && hasXY(ds.offset)) return [ds.offset[0] + w / (2 * (ds.scale || 1)), ds.offset[1] + h / (2 * (ds.scale || 1))];
@@ -1043,9 +1061,11 @@ function repaint() {
   try { app.canvas?.setDirty(true, true); } catch (_e) {}
   try { window.__hxdBackdropFloatCanvas?.setDirty?.(true, true); } catch (_e) {}
 }
-function markChanged() { try { app.graph?.change?.(); } catch (_e) {} repaint(); }
+function markChanged() { try { curGraph()?.change?.(); } catch (_e) {} repaint(); }
 // 背板绘制主体：读当前 activeCanvas 对应 graph 的 extra，供主画布与子图浮窗共用
+let _lastDrawAt = 0;
 function drawBackdrops(ctx, area) {
+  _lastDrawAt = performance.now ? performance.now() : Date.now();
   // 主画布与浮窗可能显示不同图，折叠隐藏成员映射须按当前图重建
   invalidateHidden();
   _drawCtx = ctx; // 缓存绘制 ctx：链接命中复用同一 measureText 环境，保证所见即所点
@@ -1058,7 +1078,8 @@ function drawBackdrops(ctx, area) {
       for (const g of gs) {
         if (hiddenGroups.has(String(g.id))) continue;
         if (va && (g.x > va[0] + va[2] || g.x + g.w < va[0] || g.y > va[1] + va[3] || g.y + g.h < va[1])) continue;
-        drawOne(ctx, g);
+        // 单个背板绘制异常不得中断整批（旧实现 try 包在循环外，一个坏背板会让后续全部消失）
+        try { drawOne(ctx, g); } catch (err) { console.warn("[HXD Backdrop] 单个背板绘制失败", g?.id, err); }
       }
       // 折叠条右下角计时徽章挂在条外，统一画在所有背板之后，避免被相邻背板盖住
       for (const g of gs) {
@@ -1081,17 +1102,26 @@ function drawBackdrops(ctx, area) {
     }
   } catch (err) { console.warn("[HXD Backdrop] 绘制失败", err); }
 }
+let _hxdBgWrapper = null;
 function installDraw() {
   const c = app.canvas;
   if (!c) { setTimeout(installDraw, 150); return; }
-  if (c._hxdBgWrapped) return;
+  // 只认「当前函数仍是我们装的」而非一次性标记：钩子被后续扩展/官方流程覆盖时，
+  // 700ms 自愈能重新包装；否则背板永久不画，只能靠刷新页面恢复。
+  if (c._hxdBgWrapped && c.onDrawBackground === _hxdBgWrapper) return;
+  // 若我们的 wrapper 只是被别人包了一层、每帧仍在绘制，不重装以免双重绘制
+  const now = performance.now ? performance.now() : Date.now();
+  if (c._hxdBgWrapped && _lastDrawAt && now - _lastDrawAt < 1500) return;
   const prevFn = c.onDrawBackground;
-  const prev = (typeof prevFn === "function") ? (...a) => prevFn.apply(c, a) : null;
+  const prev = (typeof prevFn === "function" && prevFn !== _hxdBgWrapper) ? (...a) => prevFn.apply(c, a) : null;
   c.onDrawBackground = function (ctx, area) {
     if (prev) { try { prev(ctx, area); } catch (_e) {} }
-    drawBackdrops(ctx, area);
+    const prevOverride = _canvasOverride;
+    _canvasOverride = c;
+    try { drawBackdrops(ctx, area); } finally { _canvasOverride = prevOverride; }
   };
   c._hxdBgWrapped = true;
+  _hxdBgWrapper = c.onDrawBackground;
 }
 // 子图浮窗第二画布绘制背板：同步切换图上下文，结束后还原，绝不污染主画布绘制缓存
 window.__hxdBackdropDrawForCanvas = function (c, ctx, area) {
@@ -1103,7 +1133,7 @@ window.__hxdBackdropDrawForCanvas = function (c, ctx, area) {
 
 /* ----- 选中 ----- */
 function clearNativeSelection() {
-  const c = app.canvas; if (!c) return;
+  const c = activeCanvas(); if (!c) return;
   try { if (typeof c.deselectAllNodes === "function") c.deselectAllNodes(); } catch (_e) {}
   try { if (c.selectedItems && typeof c.deselect === "function") for (const it of [...c.selectedItems]) c.deselect(it); } catch (_e) {}
   try { if (c.selectedItems && c.selectedItems.clear) c.selectedItems.clear(); } catch (_e) {}
@@ -1651,7 +1681,7 @@ function openMdEditor(g) {
   const rgb = hexToRgb(gTitleColor(g)) || [78, 161, 245];
   const fontPx = gFontSize(g);
   // 编辑框是 fixed DOM（屏幕像素），背板文字是 canvas 世界坐标。画布缩放 s 时矩形已乘 s，
-  // 字体也必须乘 s 才与渲染态一致——否则缩小画布时 textarea 字号比渲染大 1/s 倍（用户反馈"大几倍"）。
+  // 字体也必须乘 s 才与渲染态一致——否则缩小画布时 textarea 字号比渲染大 1/s 倍。
   let viewScale = box.scale || 1;
   const screenFontPx = () => Math.max(8, Math.round(gFontSize(g) * viewScale));
   const align = g.align === "center" ? "center" : g.align === "right" ? "right" : "left";
@@ -1882,7 +1912,7 @@ function stopWin() { window.removeEventListener("pointermove", onMove, true); wi
 // 画布表面判定：主 canvas 与其上方的透明覆盖层（transform-pane / LinkOverlayCanvas）都算画布，
 // 避免某些 Vue 重渲染状态下 e.target 落到透明层导致背板整块选不中。
 function isCanvasSurfaceTarget(e) {
-  const el = app.canvas?.canvas;
+  const el = activeCanvas()?.canvas;
   const t = e?.target;
   if (!el || !t) return false;
   if (t === el) return true;
@@ -1921,7 +1951,12 @@ function nonMemberNodeAtHeader(g, p) { const n = nodeAtPoint(p); return !!(n && 
 function onDown(e) {
   if (e.button !== 0) return;
   if (document.getElementById(TITLE_EDITOR_ID)) return; // 标题编辑中：外部点击由编辑器提交，不触发背板拖拽
-  const c = app.canvas; if (!c) return;
+  const c = eventCanvas(e); if (!c) return;
+  const prev = _canvasOverride;
+  _canvasOverride = c;
+  try { onDownCore(e, c); } finally { if (!_drag) _canvasOverride = prev; }
+}
+function onDownCore(e, c) {
   invalidateHidden(); // 每次点击前刷新折叠隐藏映射，避免缓存滞后导致命中/绘制不一致
   if (e.target !== c.canvas && !e.target?.closest?.("[data-node-id]") && !isCanvasSurfaceTarget(e)) return;
   const p = screenToGraph(e.clientX, e.clientY); if (!p) return;
@@ -2007,11 +2042,22 @@ function onMove(e) {
   }
   e.preventDefault(); e.stopPropagation(); repaint();
 }
-function onUp(e) { if (!_drag) return; _drag = null; stopWin(); markChanged(); }
+function onUp(e) {
+  if (!_drag) return;
+  _drag = null;
+  stopWin();
+  markChanged();       // 此时 _canvasOverride 仍指向拖拽所属画布
+  _canvasOverride = null;
+}
 
 function onHover(e) {
   if (_drag) return;
-  const c = app.canvas, el = c?.canvas; if (!el) return;
+  const c = eventCanvas(e), el = c?.canvas; if (!el) return;
+  const prev = _canvasOverride;
+  _canvasOverride = c;
+  try { onHoverCore(e, c, el); } finally { _canvasOverride = prev; }
+}
+function onHoverCore(e, c, el) {
   if (!ensureGroups().length) {
     if (_cursorOverride) { el.style.cursor = ""; _cursorOverride = false; }
     if (_hoverId !== null || _hotBtn !== null) { _hoverId = null; _hotBtn = null; repaint(); }
@@ -2054,7 +2100,12 @@ function onHover(e) {
 }
 let _cursorOverride = false;
 function onDblClick(e) {
-  const c = app.canvas; if (!c || !isCanvasSurfaceTarget(e)) return;
+  const c = eventCanvas(e); if (!c || !isCanvasSurfaceTarget(e)) return;
+  const prev = _canvasOverride;
+  _canvasOverride = c;
+  try { onDblClickCore(e, c); } finally { _canvasOverride = prev; }
+}
+function onDblClickCore(e, c) {
   const p = screenToGraph(e.clientX, e.clientY); if (!p) return;
   const gs = orderedGroups();
   for (let i = gs.length - 1; i >= 0; i--) {
@@ -2090,16 +2141,18 @@ function onLitegraphDoubleClick(e) {
   const oe = e.detail.originalEvent;
   const clientX = oe?.clientX, clientY = oe?.clientY;
   if (typeof clientX !== "number" || typeof clientY !== "number") return;
-  if (e.target !== app.canvas?.canvas) return;
-  const p = screenToGraph(clientX, clientY); if (!p) return;
-  for (const g of orderedGroups()) {
-    if (isHiddenGroup(g)) continue;
-    if (!inRect(g, p)) continue;
-    // 命中背板正文/标题：截断，阻止 Vue 弹搜索框。
-    e.stopImmediatePropagation();
-    e.preventDefault();
-    return;
-  }
+  if (e.target !== activeCanvas()?.canvas) return;
+  withEventCanvas(oe, () => {
+    const p = screenToGraph(clientX, clientY); if (!p) return;
+    for (const g of orderedGroups()) {
+      if (isHiddenGroup(g)) continue;
+      if (!inRect(g, p)) continue;
+      // 命中背板正文/标题：截断，阻止 Vue 弹搜索框。
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      return;
+    }
+  });
 }
 function onKeyDown(e) {
   const t = e.target;
@@ -2131,7 +2184,7 @@ function isLGraphNode(n) {
   return n.id != null && hasXY(n.pos) && typeof n.type === "string";
 }
 function getSelectedNodes() {
-  const c = app.canvas;
+  const c = activeCanvas();
   let active = null; try { active = window.LiteGraph?.LGraphCanvas?.active_canvas; } catch (_e) {}
   const canvases = [c, active].filter(Boolean), seen = new Set(), out = [];
   for (const cv of canvases) {
@@ -2320,8 +2373,7 @@ function installAlignBridge() {
 
 /* ----- boot：模块加载即执行（不依赖 setup）----- */
 function bootBackdrop() {
-  // 稳定的加载自检标记：只描述当前具备的能力，不再随每次小改递增版本号。
-  console.log("[HXD Backdrop] READY（折叠 / Markdown / 背板复制粘贴：嵌套子背板 + 跨页面 localStorage；计时仅在渲染中显示）；看到此行即最新代码");
+  console.log("[HXD Backdrop] READY");
   installDraw(); installPersistence(); installCopyPaste(); installFoldHooks(); installExecListeners(); installAlignBridge();
   window.addEventListener("pointerdown", onDown, true);
   window.addEventListener("pointermove", onHover, false);

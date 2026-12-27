@@ -9,7 +9,7 @@
 //         否则参数会全挤在一起。NATIVE_ROW_H 只用于节点高度估算，不参与行距控制。
 
 import { createColorWheel } from "./color_wheel.mjs";
-import { attachLiveRefresh } from "./live_refresh.mjs?v=20261224d";
+import { attachLiveRefresh } from "./live_refresh.mjs?v=20261227a";
 
 export const INLINE_WHEEL_H = 150;
 // 官方 Vue 节点默认单行占位：--node-widget-height 1.5rem(24px) + --node-widget-gap .25rem(4px) = 28px。

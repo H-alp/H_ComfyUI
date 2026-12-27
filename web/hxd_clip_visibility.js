@@ -1,11 +1,13 @@
 // 接 CLIP 模型口或共享引擎口时隐藏该节点上已失效的 GGUF widget（widget.hidden 不绘制、不占行，
 // 但照常序列化 → 不动 schema / widgets_values，旧工作流零影响）。
-// 服务两个节点：HMossImageLayoutPrompt（纯文本清洗）、HBoxReversePromptFromQwenVL（视觉反推）。
+// 服务三个节点：HMossImageLayoutPrompt（纯文本清洗）、HLayoutPrompt（多格式布局）、
+// HBoxReversePromptFromQwenVL（视觉反推）。
 import { app } from "../../scripts/app.js";
 
 const MOSS = "HMossImageLayoutPrompt";
+const LAYOUT = "HLayoutPrompt";
 const REVERSE = "HBoxReversePromptFromQwenVL";
-const NODE_NAMES = new Set([MOSS, REVERSE]);
+const NODE_NAMES = new Set([MOSS, LAYOUT, REVERSE]);
 const CLIP_INPUT = "CLIP模型";
 const ENGINE_INPUT = "共享引擎";
 
@@ -20,7 +22,7 @@ export function hxdClipVisibility(clipConnected, nodeClass, engineConnected = fa
     const on = clipOn || engineOn;
     // 无论接没接都返回完整映射：断开连线时必须显式置 false 才能恢复显示，
     // 否则 widget.hidden 会一直停在 true。
-    if (nodeClass === "HMossImageLayoutPrompt") {
+    if (nodeClass === "HMossImageLayoutPrompt" || nodeClass === "HLayoutPrompt") {
         return { gguf_model: on, 卸载模型: on };
     }
     if (nodeClass === "HBoxReversePromptFromQwenVL") {

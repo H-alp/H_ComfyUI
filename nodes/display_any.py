@@ -52,8 +52,8 @@ def select_display_targets(request):
     """只在整图队列时排除被动 DisplayAny，绝不删用户显式指定的执行目标。
 
     点节点运行 / Queue Selected Output Nodes 会带 partial_execution_targets，
-    这里曾把被别的节点引用的 DisplayAny 从目标里删掉 → 目标为空 →
-    validation 报 prompt_no_outputs。显式目标是用户意图，必须原样保留。
+    若把被别的节点引用的 DisplayAny 从目标里删掉 → 目标为空 →
+    validation 报 prompt_no_outputs。显式目标必须原样保留。
     """
     if request.get("partial_execution_targets") is not None:
         return request

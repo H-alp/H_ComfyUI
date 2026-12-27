@@ -23,6 +23,7 @@ import json
 import math
 import re
 
+from .helpers.dim_output import emit_dimensions
 from .qwen_prompt_optimizer import _all_choices, _default_choice, _resolve
 from .qwen_resources.qwen_runtime import QwenImageRuntime, UNLOAD_KEEP, UNLOAD_AFTER
 from .h_box_reverse_prompt import _extract_json
@@ -118,7 +119,7 @@ def _check_element(el: dict, width: int, height: int, index: int):
         try:
             y0, x0, y1, x1 = [float(v) for v in bbox]
         except (TypeError, ValueError):
-            warnings.append("框%d：bbox 含非数值，MOSS 会拒绝" % index)
+            warnings.append("框%d：bbox 含非数值" % index)
         else:
             if min(y0, x0, y1, x1) < 0 or max(y0, x0, y1, x1) > 1000:
                 warnings.append("框%d：bbox 越界（应在 0..1000），实得 %s" % (index, list(bbox)))
@@ -316,6 +317,7 @@ class HMossImageLayoutPrompt:
                     ),
                 }),
             },
+            "hidden": {"unique_id": "UNIQUE_ID"},
         }
 
     @classmethod
@@ -328,7 +330,7 @@ class HMossImageLayoutPrompt:
 
     def run(self, prompt="", element=None, width=1024, height=1024, character_boxes="",
             gguf_model=None, 清洗=True, 翻译英文=True, 增强提示词=False,
-            种子值=0, 卸载模型=UNLOAD_KEEP, CLIP模型=None, 共享引擎=None):
+            种子值=0, 卸载模型=UNLOAD_KEEP, CLIP模型=None, 共享引擎=None, unique_id=None):
         width, height = int(width), int(height)
         elements, notes = _sanitize(element, width, height, bool(清洗))
 
@@ -379,6 +381,7 @@ class HMossImageLayoutPrompt:
                 notes.append("翻译失败，已保留原始描述：%s" % exc)
 
         out = build_moss_prompt(prompt, elements, width, height, character_boxes)
+        emit_dimensions(unique_id, width, height)
         return (out, "\n".join(notes) if notes else "OK", elements, width, height)
 
 

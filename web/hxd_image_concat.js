@@ -47,13 +47,19 @@ function syncTextWidgets(node, target, savedValues) {
   }
 }
 
-/** 旧工作流 widgets_values 在 show_label(索引5) 后没有 expand_canvas，直接是按钮位；补 false 让后续不错位。 */
-function migrateExpandCanvas(info) {
+/** 旧工作流在 show_label(索引5) 后缺 expand_canvas / label_align / bg_color，按位补默认值让 text_3..N 不错位。 */
+function migrateLabelWidgets(info) {
+  const DEFAULT_ALIGN = "左对齐";
+  const DEFAULT_BG = "黑色";
+  const ALIGN_VALUES = new Set(["左对齐", "居中", "右对齐", "left", "center", "right"]);
+  const BG_VALUES = new Set(["黑色", "白色", "black", "white"]);
   const values = info?.widgets_values;
   if (!Array.isArray(values) || values.length < 7) return null;
-  if (typeof values[6] === "boolean") return values;
   const next = values.slice();
-  next.splice(6, 0, false);
+  if (typeof next[6] !== "boolean") next.splice(6, 0, false);
+  if (!ALIGN_VALUES.has(next[7])) next.splice(7, 0, DEFAULT_ALIGN);
+  if (!BG_VALUES.has(next[8])) next.splice(8, 0, DEFAULT_BG);
+  if (next.length === values.length) return values;
   info.widgets_values = next;
   return next;
 }
@@ -104,7 +110,7 @@ app.registerExtension({
     };
     const origConfigure = nodeType.prototype.onConfigure;
     nodeType.prototype.onConfigure = function (info) {
-      const saved = migrateExpandCanvas(info);
+      const saved = migrateLabelWidgets(info);
       const ret = origConfigure?.apply(this, arguments);
       rebuildInputs(this, saved);
       return ret;

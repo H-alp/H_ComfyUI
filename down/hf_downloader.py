@@ -7,7 +7,7 @@ HuggingFace 模型下载器：自动代理、自动 token、断点续传、失�
   python hf_downloader.py "https://huggingface.co/ORGN/REPO/blob/main/path/file.safetensors"
   python hf_downloader.py ORGN/REPO                      # 列出文件让你选
   python hf_downloader.py ORGN/REPO path/file.gguf        # 指定仓库内文件
-  python hf_downloader.py ORGN/REPO --dir "D:/ComfyUI_data/models/diffusion_models"
+  python hf_downloader.py ORGN/REPO --dir "models/diffusion_models"
 
 环境变量（一般不用设）：
   HXD_DOWNLOAD_DIR  强制下载落点，优先级最高。从插件目录复制出去的 bat 会自动

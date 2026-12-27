@@ -2,9 +2,9 @@
 chcp 65001 >nul
 cd /d "%~dp0"
 
-rem 便携版路径（旧主程序）：如果用便携版删除下一行set前面的rem和空格
+rem 便携版 Python：如果用便携版，删除下一行 set 前面的 rem 和空格
 rem set "PY=..\..\..\python_embeded\python.exe"
-rem 桌面版路径：必须用 ComfyUI 源码根下的 .venv（装了 torch，才是真正跑节点的解释器）。
+rem 使用 ComfyUI 源码根下的 .venv（装了 torch，才是真正跑节点的解释器）。
 rem 不要用 build 根目录下的 standalone-env：那是启动器用的 Python，没有 torch，装进去也不会生效。
 set "PY=..\..\.venv\Scripts\python.exe"
 if not exist "%PY%" (

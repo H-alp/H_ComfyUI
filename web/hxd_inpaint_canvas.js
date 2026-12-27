@@ -9,10 +9,21 @@
 // 保存只是把当前画布同步到磁盘的固定文件（overwrite），不重建画布、不重置视图，
 // 因此不会出现「画一笔存一个文件然后清空再画」的循环。
 import { app } from "../../scripts/app.js";
+import { hxdAttachRefineButton } from "./hxd_shared/refine_core.mjs?v=20261227a";
 import { api } from "../../scripts/api.js";
 import {
   resolvePanelSource, watchPanelSource, scheduleRefresh, runWorkflowOnce,
-} from "./hxd_shared/panel_source.mjs?v=20261224c";
+} from "./hxd_shared/panel_source.mjs?v=20261227a";
+import {
+  sampleBezier, moveBezierHandle, transformBezier, parseBezier,
+  hitBezierHandle, fillPolygonPath,
+} from "./hxd_shared/bezier_path.mjs?v=20261227b";
+import {
+  rotoFeatherRamp, hxdRotoDrawCurve, createRotoController,
+} from "./hxd_shared/roto_core.mjs?v=20261227b";
+import {
+  isPanStart, beginPan, panMove, endPan, computeView, wheelZoomAt,
+} from "./hxd_shared/canvas_view.mjs?v=20261227a";
 
 const NODE_TYPE = "InpaintCrop";
 const W = "hxd_inpaint_canvas";
@@ -21,7 +32,7 @@ const W = "hxd_inpaint_canvas";
 const WTYPE = "hxd_inpaint_canvas_ui";
 const WIDGET_NAME = "hxd_mask_path";
 const SUBMIT_DELAY = 700;
-// 用户指定：蒙版缓存固定放 input/MaskTemp，不再散落到 temp 根。
+// 蒙版缓存固定放 input/MaskTemp，避免散落到 temp 根。
 const MASK_SUBFOLDER = "MaskTemp";
 
 function systemAccent() {
@@ -356,6 +367,15 @@ const CSS = `
 .hxd-ipc-ctxpanel input{width:48px;background:#1c2026;color:#ddd;border:1px solid #59616d;
   border-radius:3px;padding:1px 3px;font:10px system-ui,sans-serif;box-sizing:border-box;}
 .hxd-ipc-ctxhint{font-size:9px;color:#8a9099;flex-basis:100%;}
+/* 历史列表与 roto 工具只在全屏精修面板启用，节点内嵌面板维持原样 */
+.hxd-ipc-list{display:none;}
+.hxd-ipc-bar button.hxd-ipc-roto-tool{display:none;}
+.hxd-ipc-row{display:flex;align-items:center;gap:4px;padding:2px 5px;font-size:10px;
+  background:#2c313b;border:1px solid #454c58;border-radius:3px;cursor:pointer;flex:0 0 auto;}
+.hxd-ipc-row.on{border-color:var(--primary);color:var(--primary);}
+.hxd-ipc-row .hxd-ipc-rowlabel{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.hxd-ipc-row button{background:transparent;border:0;color:#e05252;cursor:pointer;font-size:10px;padding:0 2px;}
+.hxd-ipc-empty{font-size:10px;color:#7a828e;padding:4px;text-align:center;}
 .hxd-ipc-viewport{position:relative;flex:1 1 0px;width:100%;min-height:220px;box-sizing:border-box;
   overflow:hidden;background:#20242b;border:1px solid #59616d;border-radius:4px;touch-action:none;cursor:crosshair;}
 /* canvas 是视口最上层元素：若这里写死 cursor:crosshair，会盖掉父级 viewport
@@ -379,24 +399,40 @@ function createPreview(node) {
   const bar = document.createElement("div"); bar.className = "hxd-ipc-bar";
   const viewport = document.createElement("div"); viewport.className = "hxd-ipc-viewport";
   const canvas = document.createElement("canvas"); viewport.append(canvas);
-  inner.append(bar, viewport);
+  const rotoList = document.createElement("div"); rotoList.className = "hxd-ipc-list hxd-ipc-rotos";
+  const strokeList = document.createElement("div"); strokeList.className = "hxd-ipc-list hxd-ipc-strokes";
+  inner.append(bar, viewport, rotoList, strokeList);
 
   function button(label, title) {
     const b = document.createElement("button"); b.type = "button"; b.textContent = label; b.title = title; return b;
   }
   const paintBtn = button("画笔", "左键绘制蒙版"); paintBtn.dataset.tool = "paint";
   const eraseBtn = button("橡皮", "右键也可临时擦除"); eraseBtn.dataset.tool = "erase";
+  const rotoBtn = button("✎ Roto", "手绘 Bezier roto：点击加锚点，按住拖动拉切线柄，点首点 / 双击 / Enter 闭合，Esc 取消（精修面板）");
+  rotoBtn.dataset.tool = "roto"; rotoBtn.classList.add("hxd-ipc-roto-tool");
+  const boxBtn = button("□ roto 框", "拖出方形 roto，填充写入蒙版（精修面板）"); boxBtn.dataset.tool = "rbox";
+  boxBtn.classList.add("hxd-ipc-roto-tool");
+  const ellBtn = button("◯ roto 圆", "拖出圆形 roto，填充写入蒙版（精修面板）"); ellBtn.dataset.tool = "rellipse";
+  ellBtn.classList.add("hxd-ipc-roto-tool");
+  const selectBtn = button("✥ 选择", "选中 roto 形状拖动/缩放，Delete 删除（精修面板）"); selectBtn.dataset.tool = "select";
+  selectBtn.classList.add("hxd-ipc-roto-tool");
+  const holeBtn = button("补洞", "补洞：把所有封闭区域填满（roto 闭环与自由画笔画的闭环都生效）");
+  holeBtn.classList.add("hxd-ipc-roto-tool");
   const brushLabel = document.createElement("span"); brushLabel.textContent = "笔刷";
   const brush = document.createElement("input"); brush.type = "range"; brush.min = "2"; brush.max = "160"; brush.value = "28";
   brush.title = "Shift + 左键在画布上左右拖动可直接调笔刷大小";
   const brushSize = document.createElement("span"); brushSize.textContent = "28"; brushSize.style.fontSize = "10px";
   const zout = button("−", "缩小"); const fit = button("适应", "复位缩放"); const zin = button("+", "放大");
+  const undoBtn = button("撤销", "撤销上一步（画笔 / roto / 反相）"); undoBtn.classList.add("hxd-ipc-roto-tool");
+  const redoBtn = button("重做", "重做上一次撤销"); redoBtn.classList.add("hxd-ipc-roto-tool");
   const clear = button("清除", "清空蒙版"); const invert = button("反相", "黑白反转"); const fallback = button("回退上游", "清空路径，使用上游 MASK");
   const reload = button("重新加载", "仅局部重跑画板所在链，让当前蒙版与参数生效并刷新图像");
-  bar.append(paintBtn, eraseBtn, Object.assign(document.createElement("span"), { className: "hxd-ipc-sep" }),
+  bar.append(paintBtn, eraseBtn, rotoBtn, boxBtn, ellBtn, selectBtn, holeBtn, Object.assign(document.createElement("span"), { className: "hxd-ipc-sep" }),
     brushLabel, brush, brushSize, Object.assign(document.createElement("span"), { className: "hxd-ipc-sep" }),
-    zout, fit, zin, clear, invert, fallback, reload);
+    zout, fit, zin, undoBtn, redoBtn, clear, invert, fallback, reload);
+  hxdAttachRefineButton(bar, reload, node);
   const status = document.createElement("span"); status.className = "hxd-ipc-status"; bar.append(status);
+  const TOOL_BTNS = [paintBtn, eraseBtn, rotoBtn, boxBtn, ellBtn, selectBtn];
 
   // --- 上下文像素四边折叠面板 ---
   // 后端 InpaintCrop 的 ctx_top/bottom/left/right 四个 INT widget（-1=跟随全局），
@@ -489,12 +525,23 @@ function createPreview(node) {
 
   const state = {
     root, viewport, canvas, widget: domWidget, bar, status, maskWidget: widget,
+    rotoList, strokeList,
     img: null, iw: 0, ih: 0, zoom: 1, panX: 0, panY: 0,
     brush: 28, tool: "paint", hover: null, hoverHandle: null, drawing: false, panning: false,
     space: false, shift: false, inside: false, last: null, lastPan: null,
     brushDrag: null, lastStage: null,
     maskCanvas: null, mctx: null, tintCanvas: null, tctx: null, dirtyTint: true,
+    tintReady: false, // tintCanvas 已就绪（全量重建后置 true，后续笔画可增量叠红）
     hasDrawn: false, // 只有真正涂过才显示红色；加载旧文件也会置 true
+    elements: [], // 有序蒙版操作：roto / stroke / invert（可撤销、可重建）
+    fillHoles: false, // 全局补洞：封闭区域填满（roto 闭环 / 自由画笔闭环）
+    baseMask: null, // 旧工作流加载进来的底图蒙版（不可变副本）
+    selected: -1, rotoDraft: null, rotoDrag: null, currentStroke: null,
+    rotoPath: null, // 手绘 Bezier roto 草稿：{ curve:{points,handles,closed}, drag:{index}|null }
+    bezierDrag: null, // 选择工具拖动 Bezier 锚点/切线柄/整体：{ idx, kind, index, orig, start }
+    featherDrag: null, // roto 羽化拖动：{ idx, index, anchor:[stage x, stage y] }
+    activeAnchor: null, // 最近点选的锚点（E / Shift+E 对象）：{ el, point }
+    undoStack: [], redoStack: [],
     disposed: false, loaderKey: "", upstreamPreviewUrl: null, submitting: false,
     view: { scale: 1, ox: 0, oy: 0 },
     bbox: null, region: null, guideKey: "", accent: systemAccent(),
@@ -514,7 +561,7 @@ function createPreview(node) {
     state.tintCanvas = document.createElement("canvas");
     state.tintCanvas.width = state.iw; state.tintCanvas.height = state.ih;
     state.tctx = state.tintCanvas.getContext("2d");
-    state.dirtyTint = true;
+    state.dirtyTint = true; state.tintReady = false;
   }
   function updateTint() {
     const t = state.tctx;
@@ -523,6 +570,271 @@ function createPreview(node) {
     t.globalCompositeOperation = "source-over"; t.drawImage(state.maskCanvas, 0, 0);
     t.globalCompositeOperation = "source-in"; t.fillStyle = "rgba(255,64,64,0.92)"; t.fillRect(0, 0, state.iw, state.ih);
     t.globalCompositeOperation = "source-over";
+    state.tintReady = true;
+  }
+  /* ---- roto / 画笔历史（只作用于精修面板里的同一块蒙版） ---- */
+  const MAX_UNDO = 60;
+  function snapshot() { return { els: JSON.stringify(state.elements), base: state.baseMask }; }
+  function pushUndo() {
+    state.undoStack.push(snapshot());
+    if (state.undoStack.length > MAX_UNDO) state.undoStack.shift();
+    state.redoStack.length = 0;
+  }
+  function applySnapshot(snap) {
+    state.elements = JSON.parse(snap.els);
+    state.baseMask = snap.base;
+    state.selected = -1;
+    renderElements();
+  }
+  function afterHistoryEdit() {
+    renderHistory();
+    syncCropGuides(true);
+    draw();
+    scheduleSubmit();
+  }
+  function undo() {
+    if (!state.undoStack.length) return;
+    state.redoStack.push(snapshot());
+    applySnapshot(state.undoStack.pop());
+    afterHistoryEdit();
+  }
+  function redo() {
+    if (!state.redoStack.length) return;
+    state.undoStack.push(snapshot());
+    applySnapshot(state.redoStack.pop());
+    afterHistoryEdit();
+  }
+  /** 补洞：从四边洪泛标出外部，未连通到边界的非实心像素即封闭孔洞 → 填白。 */
+  function fillHolesOnMask(m) {
+    const W = state.iw, H = state.ih;
+    if (!W || !H) return;
+    let im;
+    try { im = m.getImageData(0, 0, W, H); } catch (_) { return; }
+    const d = im.data, n = W * H;
+    const outside = new Uint8Array(n);
+    const stack = new Int32Array(n);
+    let sp = 0;
+    const push = (i) => {
+      if (!outside[i] && d[i * 4 + 3] <= 12) { outside[i] = 1; stack[sp++] = i; }
+    };
+    for (let x = 0; x < W; x++) { push(x); push((H - 1) * W + x); }
+    for (let y = 0; y < H; y++) { push(y * W); push(y * W + W - 1); }
+    while (sp > 0) {
+      const i = stack[--sp];
+      const x = i % W, y = (i - x) / W;
+      if (x > 0) push(i - 1);
+      if (x < W - 1) push(i + 1);
+      if (y > 0) push(i - W);
+      if (y < H - 1) push(i + W);
+    }
+    let changed = false;
+    for (let i = 0; i < n; i++) {
+      if (!outside[i] && d[i * 4 + 3] <= 12) {
+        const j = i * 4; d[j] = d[j + 1] = d[j + 2] = 255; d[j + 3] = 255; changed = true;
+      }
+    }
+    if (changed) m.putImageData(im, 0, 0);
+  }
+  /** 按 elements 顺序重建整块蒙版：roto 填充白、画笔涂抹、橡皮擦除、反相翻转。 */
+  function renderElements() {
+    const m = state.mctx;
+    if (!m || !state.maskCanvas) return;
+    m.save();
+    m.setTransform?.(1, 0, 0, 1, 0, 0);
+    m.globalCompositeOperation = "source-over";
+    m.clearRect(0, 0, state.iw, state.ih);
+    if (state.baseMask) m.drawImage(state.baseMask, 0, 0);
+    let drawn = false;
+    for (const el of state.elements) {
+      if (el.kind === "roto") {
+        m.globalCompositeOperation = "source-over"; m.fillStyle = "rgba(255,255,255,1)";
+        if (el.shape === "bezier") {
+          const curved = parseBezier(el.curve);
+          const ramp = curved && curved.closed
+            ? rotoFeatherRamp(curved, state.iw, state.ih) : null;
+          if (ramp) {
+            // 逐点羽化：由外到内按 alpha 叠层（与后端 _roto_feather_layer 同算法）
+            for (const layer of ramp) {
+              m.globalAlpha = layer.alpha;
+              fillPolygonPath(m, layer.poly);
+            }
+            m.globalAlpha = 1;
+          } else {
+            const pts = sampleBezier(el.curve, 16);
+            if (pts.length >= 3) {
+              m.beginPath();
+              m.moveTo(pts[0][0] * state.iw, pts[0][1] * state.ih);
+              for (let k = 1; k < pts.length; k++) m.lineTo(pts[k][0] * state.iw, pts[k][1] * state.ih);
+              m.closePath(); m.fill();
+            }
+          }
+          drawn = true;
+          continue;
+        }
+        const ax = Math.min(el.x0, el.x1) * state.iw, ay = Math.min(el.y0, el.y1) * state.ih;
+        const bx = Math.max(el.x0, el.x1) * state.iw, by = Math.max(el.y0, el.y1) * state.ih;
+        if (el.shape === "ellipse") {
+          m.beginPath();
+          m.ellipse((ax + bx) / 2, (ay + by) / 2, Math.max(0.5, (bx - ax) / 2), Math.max(0.5, (by - ay) / 2), 0, 0, Math.PI * 2);
+          m.fill();
+        } else m.fillRect(ax, ay, Math.max(0, bx - ax), Math.max(0, by - ay));
+        drawn = true;
+      } else if (el.kind === "stroke") {
+        m.globalCompositeOperation = el.erase ? "destination-out" : "source-over";
+        m.strokeStyle = "rgba(255,255,255,1)"; m.fillStyle = "rgba(255,255,255,1)";
+        m.lineWidth = Math.max(2, 2 * el.r); m.lineCap = "round"; m.lineJoin = "round";
+        const pts = el.pts || [];
+        if (pts.length === 1) {
+          m.beginPath(); m.arc(pts[0][0] * state.iw, pts[0][1] * state.ih, Math.max(1, el.r), 0, Math.PI * 2); m.fill();
+        } else if (pts.length > 1) {
+          m.beginPath(); m.moveTo(pts[0][0] * state.iw, pts[0][1] * state.ih);
+          for (let i = 1; i < pts.length; i++) m.lineTo(pts[i][0] * state.iw, pts[i][1] * state.ih);
+          m.stroke();
+        }
+        if (!el.erase) drawn = true;
+      } else if (el.kind === "invert") {
+        const im = m.getImageData(0, 0, state.iw, state.ih), d = im.data;
+        for (let i = 0; i < d.length; i += 4) {
+          const a = d[i + 3];
+          d[i] = d[i + 1] = d[i + 2] = 255; d[i + 3] = 255 - a;
+        }
+        m.putImageData(im, 0, 0);
+        drawn = true;
+      }
+    }
+    m.restore();
+    if (state.fillHoles && drawn) fillHolesOnMask(m);
+    state.hasDrawn = drawn;
+    state.dirtyTint = true;
+  }
+  function rotoLabel(el, ordinal) {
+    if (el.shape === "bezier") return `✎ Roto ${ordinal}`;
+    return `${el.shape === "ellipse" ? "◯ 圆" : "□ 方"} ${ordinal}`;
+  }
+  function removeElement(i) {
+    if (i < 0 || i >= state.elements.length) return;
+    pushUndo();
+    state.elements.splice(i, 1);
+    state.selected = -1;
+    renderElements(); afterHistoryEdit();
+  }
+  function renderHistory() {
+    if (!state.rotoList || !state.strokeList) return;
+    state.rotoList.innerHTML = "";
+    let rn = 0;
+    state.elements.forEach((el, i) => {
+      if (el.kind !== "roto") return;
+      rn += 1;
+      const row = document.createElement("div");
+      row.className = "hxd-ipc-row" + (i === state.selected ? " on" : "");
+      const label = document.createElement("span"); label.className = "hxd-ipc-rowlabel";
+      label.textContent = rotoLabel(el, rn);
+      const del = document.createElement("button"); del.type = "button"; del.textContent = "✕";
+      del.title = "删除此 roto";
+      del.addEventListener("click", (e) => { e.stopPropagation?.(); removeElement(i); });
+      row.append(label, del);
+      row.addEventListener("click", (e) => {
+        e.stopPropagation?.();
+        state.selected = i;
+        setTool("select");
+        renderHistory(); draw();
+      });
+      state.rotoList.append(row);
+    });
+    if (!rn) {
+      const empty = document.createElement("div"); empty.className = "hxd-ipc-empty";
+      empty.textContent = "暂无 roto 形状"; state.rotoList.append(empty);
+    }
+    state.strokeList.innerHTML = "";
+    let sn = 0;
+    state.elements.forEach((el, i) => {
+      if (el.kind === "roto") return;
+      sn += 1;
+      const row = document.createElement("div"); row.className = "hxd-ipc-row";
+      const label = document.createElement("span"); label.className = "hxd-ipc-rowlabel";
+      label.textContent = el.kind === "invert" ? "反相" : `${el.erase ? "橡皮" : "画笔"} ${sn} · r${Math.round(el.r || 0)}`;
+      const del = document.createElement("button"); del.type = "button"; del.textContent = "✕";
+      del.title = "删除此笔";
+      del.addEventListener("click", (e) => { e.stopPropagation?.(); removeElement(i); });
+      row.append(label, del);
+      state.strokeList.append(row);
+    });
+    if (!sn) {
+      const empty = document.createElement("div"); empty.className = "hxd-ipc-empty";
+      empty.textContent = "暂无画笔笔迹"; state.strokeList.append(empty);
+    }
+  }
+  function setTool(tool) {
+    state.tool = tool;
+    if (tool !== "select") state.selected = -1;
+    if (tool !== "roto" && state.rotoPath) state.rotoPath = null;
+    state.bezierDrag = null;
+    for (const b of TOOL_BTNS) b.classList.toggle("on", b.dataset.tool === tool);
+    draw();
+  }
+  function rotoRectPx(el) {
+    const x0 = Math.min(el.x0, el.x1) * state.iw, y0 = Math.min(el.y0, el.y1) * state.ih;
+    const x1 = Math.max(el.x0, el.x1) * state.iw, y1 = Math.max(el.y0, el.y1) * state.ih;
+    return { x0, y0, x1, y1, w: x1 - x0, h: y1 - y0 };
+  }
+  function rotoHandlesStage(el) {
+    const r = rotoRectPx(el), v = state.view;
+    const sx = (vx) => v.ox + vx * v.scale, sy = (vy) => v.oy + vy * v.scale;
+    const mx = (r.x0 + r.x1) / 2, my = (r.y0 + r.y1) / 2;
+    return [
+      ["nw", sx(r.x0), sy(r.y0)], ["n", sx(mx), sy(r.y0)], ["ne", sx(r.x1), sy(r.y0)],
+      ["e", sx(r.x1), sy(my)], ["se", sx(r.x1), sy(r.y1)], ["s", sx(mx), sy(r.y1)],
+      ["sw", sx(r.x0), sy(r.y1)], ["w", sx(r.x0), sy(my)],
+    ];
+  }
+  function hitRotoHandle(el, stage) {
+    for (const [id, hx, hy] of rotoHandlesStage(el)) {
+      if (Math.abs(stage.x - hx) <= 8 && Math.abs(stage.y - hy) <= 8) return id;
+    }
+    return null;
+  }
+  function pointInPoly(pts, nx, ny) {
+    let inside = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const xi = pts[i][0], yi = pts[i][1], xj = pts[j][0], yj = pts[j][1];
+      if (((yi > ny) !== (yj > ny)) && (nx < (xj - xi) * (ny - yi) / ((yj - yi) || 1e-12) + xi)) inside = !inside;
+    }
+    return inside;
+  }
+  function pointInRoto(el, nx, ny) {
+    if (el.shape === "bezier") {
+      const pts = sampleBezier(el.curve, 16);
+      return pts.length >= 3 && pointInPoly(pts, nx, ny);
+    }
+    const ax = Math.min(el.x0, el.x1), ay = Math.min(el.y0, el.y1);
+    const bx = Math.max(el.x0, el.x1), by = Math.max(el.y0, el.y1);
+    if (nx < ax || nx > bx || ny < ay || ny > by) return false;
+    if (el.shape === "ellipse") {
+      const cx = (ax + bx) / 2, cy = (ay + by) / 2;
+      const rx = Math.max(1e-6, (bx - ax) / 2), ry = Math.max(1e-6, (by - ay) / 2);
+      if (((nx - cx) ** 2) / (rx * rx) + ((ny - cy) ** 2) / (ry * ry) > 1) return false;
+    }
+    return true;
+  }
+  function hitRotoAt(p) {
+    const nx = p.sx / state.iw, ny = p.sy / state.ih;
+    for (let i = state.elements.length - 1; i >= 0; i--) {
+      const el = state.elements[i];
+      if (el.kind !== "roto") continue;
+      if (!pointInRoto(el, nx, ny)) continue;
+      return i;
+    }
+    return -1;
+  }
+  function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+  /** 按把手方向重算 roto 归一化外框，再归一成 x0<x1 / y0<y1。 */
+  function resizeRoto(orig, handle, dx, dy) {
+    let { x0, y0, x1, y1 } = orig;
+    if (handle.includes("w")) x0 = clamp01(x0 + dx);
+    if (handle.includes("e")) x1 = clamp01(x1 + dx);
+    if (handle.includes("n")) y0 = clamp01(y0 + dy);
+    if (handle.includes("s")) y1 = clamp01(y1 + dy);
+    return { x0: Math.min(x0, x1), y0: Math.min(y0, y1), x1: Math.max(x0, x1), y1: Math.max(y0, y1) };
   }
   // forceScan = true 时重扫蒙版像素（停笔/清除/反相/换图才做，全图扫描较贵）；
   // 参数变化只重算 region，跟随 context_px 等 widget 实时更新。
@@ -542,6 +854,16 @@ function createPreview(node) {
         state.iw, state.ih, params);
     }
   }
+  // 高频交互合并到每帧一次重绘（pointermove 逐事件全画布重绘在精修窗口明显卡顿）。
+  let _drawQueued = false;
+  function requestDraw() {
+    if (state.disposed || _drawQueued) return;
+    _drawQueued = true;
+    const flush = () => { _drawQueued = false; draw(); };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(flush);
+    else flush();
+  }
+  function setStatus(t) { if (status.textContent !== t) status.textContent = t; }
   function draw() {
     if (state.disposed) return;
     const cw = canvas.width, ch = canvas.height;
@@ -550,11 +872,10 @@ function createPreview(node) {
       ctx.fillStyle = "#888"; ctx.font = "12px system-ui, sans-serif";
       ctx.textAlign = "center"; ctx.textBaseline = "middle";
       ctx.fillText("连接图像后自动显示并涂蒙版", cw / 2, ch / 2);
-      status.textContent = "源：等待上游图像"; return;
+      setStatus("源：等待上游图像"); return;
     }
     syncCropGuides();
-    const base = Math.min(cw / state.iw, ch / state.ih), scale = base * state.zoom;
-    const ox = (cw - state.iw * scale) / 2 + state.panX, oy = (ch - state.ih * scale) / 2 + state.panY;
+    const { scale, ox, oy } = computeView(cw, ch, state.iw, state.ih, state.zoom, state.panX, state.panY);
     state.view.scale = scale; state.view.ox = ox; state.view.oy = oy;
     ctx.drawImage(state.img, ox, oy, state.iw * scale, state.ih * scale);
     if (state.dirtyTint) { updateTint(); state.dirtyTint = false; }
@@ -595,24 +916,121 @@ function createPreview(node) {
       ctx.fillStyle = "#fff"; ctx.fillText(label, rx + 6, by);
       ctx.restore();
     }
+    // roto 形状标线：所有 roto 细金边，选中项蓝虚线 + 把手，草稿同款预览
+    const normToStage = (pt) => [ox + pt[0] * state.iw * scale, oy + pt[1] * state.ih * scale];
+    const drawRotoOutline = (el, active, hover = null) => {
+      if (el.shape === "bezier") {
+        hxdRotoDrawCurve(ctx, el.curve, {
+          normToStage, accent: state.accent, active, hover,
+          iw: state.iw, ih: state.ih, view: state.view,
+        });
+        return;
+      }
+      const r = rotoRectPx(el);
+      const x = ox + r.x0 * scale, y = oy + r.y0 * scale, w = r.w * scale, h = r.h * scale;
+      ctx.save();
+      ctx.strokeStyle = active ? state.accent : "rgba(255,210,26,.75)";
+      ctx.lineWidth = active ? 2 : 1.2;
+      ctx.setLineDash(active ? [6, 4] : [4, 3]);
+      if (el.shape === "ellipse") {
+        ctx.beginPath(); ctx.ellipse(x + w / 2, y + h / 2, Math.max(0.5, w / 2), Math.max(0.5, h / 2), 0, 0, Math.PI * 2);
+        ctx.stroke();
+      } else ctx.strokeRect(x, y, w, h);
+      ctx.setLineDash([]);
+      if (active) {
+        for (const [, hx, hy] of rotoHandlesStage(el)) {
+          ctx.fillStyle = "#fff"; ctx.strokeStyle = state.accent; ctx.lineWidth = 1;
+          ctx.fillRect(hx - 4, hy - 4, 8, 8); ctx.strokeRect(hx - 4, hy - 4, 8, 8);
+        }
+      }
+      ctx.restore();
+    };
+    for (let i = 0; i < state.elements.length; i++) {
+      const el = state.elements[i];
+      if (el.kind !== "roto") continue;
+      if (state.tool === "select" || state.tool === "rbox" || state.tool === "rellipse" || state.tool === "roto") {
+        drawRotoOutline(el, i === state.selected);
+      }
+    }
+    if (state.rotoDraft) drawRotoOutline(state.rotoDraft, true);
+    if (state.rotoPath) {
+      const hover = state.hover && !state.rotoPath.drag
+        ? [state.hover.sx / state.iw, state.hover.sy / state.ih] : null;
+      drawRotoOutline({ kind: "roto", shape: "bezier", curve: state.rotoPath.curve }, true, hover);
+    }
     // 命中裁切把手（或正在拖把手）时不画笔刷圈：否则看上去光标仍是画笔圆形，
     // 掩盖了 resize 箭头，也容易误以为拖的是蒙版。
-    if (state.hover && !state.hoverHandle && !state.ctxDrag) {
+    if (state.hover && !state.hoverHandle && !state.ctxDrag && !state.rotoDrag
+      && (state.tool === "paint" || state.tool === "erase" || !state.tool)) {
       ctx.beginPath(); ctx.arc(ox + state.hover.sx * scale, oy + state.hover.sy * scale,
         Math.max(2, state.brush), 0, Math.PI * 2);
       ctx.strokeStyle = "rgba(255,255,255,.85)"; ctx.lineWidth = 1; ctx.stroke();
     }
-    status.textContent = `${Math.round(state.zoom * 100)}% · 笔刷 ${state.brush}px（源图约 ${Math.max(1, Math.round(state.brush / scale))}px）`;
+    const rotoStatus = roto.statusText(state.tool);
+    if (rotoStatus) setStatus(rotoStatus);
+    else setStatus(`${Math.round(state.zoom * 100)}% · 笔刷 ${state.brush}px（源图约 ${Math.max(1, Math.round(state.brush / scale))}px）`);
   }
   function fitCanvas() {
     canvas.width = Math.max(1, viewport.clientWidth); canvas.height = Math.max(1, viewport.clientHeight);
     draw();
   }
+  // 精修全屏与节点内嵌共用同一画布与视图状态：关闭精修回到节点后必须复位缩放/平移，
+  // 否则小画布会沿用全屏视图（放大偏移或图像移出视口，看起来歪掉/空白）。
+  state.resetView = () => { state.zoom = 1; state.panX = 0; state.panY = 0; fitCanvas(); };
   function maskFileName() { return `hxd_mask_${node.id}.png`; }
   function maskWidgetValue() { return `${MASK_SUBFOLDER}/${maskFileName()}`; }
-  function loadExistingMask() {
+  const HISTORY_KEY = "hxdInpaintHistory";
+  function saveHistory() {
+    try {
+      node.properties = node.properties || {};
+      let base = null;
+      if (state.baseMask && typeof state.baseMask.toDataURL === "function") {
+        base = state.baseMask.toDataURL("image/png");
+      }
+      node.properties[HISTORY_KEY] = {
+        w: state.iw, h: state.ih, maskPath: maskWidgetValue(),
+        els: state.elements, base, fillHoles: state.fillHoles,
+      };
+    } catch (_) { /* 历史持久化失败不影响蒙版 PNG 保存 */ }
+  }
+  function clearHistory() {
+    try { if (node.properties) delete node.properties[HISTORY_KEY]; } catch (_) {}
+  }
+  async function restoreHistory() {
+    const hist = node.properties?.[HISTORY_KEY];
+    if (!hist || hist.w !== state.iw || hist.h !== state.ih ||
+        hist.maskPath !== maskWidgetValue() || !Array.isArray(hist.els)) return false;
+    let base = null;
+    if (typeof hist.base === "string" && hist.base.startsWith("data:image/")) {
+      base = await new Promise((resolve) => {
+        const im = new Image();
+        im.onload = () => {
+          const c = document.createElement("canvas");
+          c.width = state.iw; c.height = state.ih;
+          c.getContext("2d").drawImage(im, 0, 0, state.iw, state.ih);
+          resolve(c);
+        };
+        im.onerror = () => resolve(null);
+        im.src = hist.base;
+      });
+    }
+    if (state.disposed || !state.mctx || state.hasDrawn) return false;
+    state.baseMask = base;
+    state.elements = JSON.parse(JSON.stringify(hist.els));
+    state.fillHoles = hist.fillHoles === true;
+    holeBtn.classList.toggle("on", state.fillHoles);
+    state.selected = -1;
+    state.undoStack = []; state.redoStack = [];
+    renderElements();
+    renderHistory();
+    syncCropGuides(true); draw();
+    return true;
+  }
+  async function loadExistingMask() {
     const raw = state.maskWidget?.value;
-    if (typeof raw !== "string" || !raw || !state.maskCanvas || state.hasDrawn) return;
+    if (!state.maskCanvas || state.hasDrawn) return;
+    if (typeof raw === "string" && raw && await restoreHistory()) return;
+    if (typeof raw !== "string" || !raw) return;
     // 兼容两种写法：MaskTemp/xxx.png（新）与裸文件名（旧 temp 根目录）。
     const name = String(raw).split(/[\\/]/).pop();
     const url = raw === name ? imageUrl(name, "temp", "") : imageUrl(name, "input", MASK_SUBFOLDER);
@@ -635,6 +1053,14 @@ function createPreview(node) {
       }
       state.mctx.clearRect(0, 0, state.iw, state.ih);
       state.mctx.putImageData(data, 0, 0);
+      // 旧工作流蒙版作为不可变底图保存，后续 roto/画笔撤销重建时保留它
+      const base = document.createElement("canvas");
+      base.width = state.iw; base.height = state.ih;
+      base.getContext("2d").putImageData(data, 0, 0);
+      state.baseMask = base;
+      state.elements = []; state.selected = -1;
+      state.undoStack = []; state.redoStack = [];
+      renderHistory();
       state.hasDrawn = true; state.dirtyTint = true;
       syncCropGuides(true); draw();
     };
@@ -642,18 +1068,26 @@ function createPreview(node) {
     img.src = url;
   }
   function setImage(img) {
+    const firstLoad = !state.img;
     const sameSize = !!state.img && state.iw === img.naturalWidth && state.ih === img.naturalHeight;
     state.img = img; state.iw = img.naturalWidth; state.ih = img.naturalHeight;
     if (!sameSize) {
       // 只有图尺寸真的变了才重建蒙版；上游刷新同一张图时保留用户已画的笔迹。
+      // 首次载入不清历史，留给 loadExistingMask 恢复持久化的 roto。
+      if (!firstLoad) clearHistory();
       makeLayers(); state.hasDrawn = false;
+      state.elements = []; state.baseMask = null; state.selected = -1;
+      state.rotoDraft = null; state.rotoDrag = null; state.currentStroke = null;
+      state.rotoPath = null; state.bezierDrag = null;
+      state.undoStack = []; state.redoStack = [];
+      renderHistory();
       state.zoom = 1; state.panX = state.panY = 0;
       state.bbox = null; state.region = null; state.guideKey = "";
     }
     state.hover = null;
     syncCropGuides(true);
     fitCanvas();
-    if (!sameSize) loadExistingMask();
+    if (!sameSize) void loadExistingMask();
   }
   state.refresh = async () => {
     if (state.disposed) return;
@@ -736,6 +1170,7 @@ function createPreview(node) {
         node.setDirtyCanvas?.(true, true);
         try { app.graph?.change?.(); } catch (_) {}
       }
+      saveHistory();
       if (!state.disposed) status.textContent = `蒙版已同步 · input/${MASK_SUBFOLDER}/${name}（继续绘制会叠加）`;
     } catch (error) {
       console.warn("[HXD InpaintCanvas] submit failed", error);
@@ -752,6 +1187,42 @@ function createPreview(node) {
     const p = stagePos(e), v = state.view;
     return { sx: (p.x - v.ox) / v.scale, sy: (p.y - v.oy) / v.scale };
   }
+  const roto = createRotoController({
+    state,
+    size: () => [state.iw, state.ih],
+    view: () => state.view,
+    norm: (e) => { const p = srcPos(e); return [clamp01(p.sx / state.iw), clamp01(p.sy / state.ih)]; },
+    stage: (e) => stagePos(e),
+    cssScale: () => 1,
+    setStatus: (msg) => { status.textContent = msg; },
+    requestDraw, pushUndo,
+    commit: () => {
+      renderElements(); renderHistory();
+      syncCropGuides(true); draw(); scheduleSubmit();
+    },
+    onFeatherMove: () => renderElements(),
+    capture: (id) => viewport.setPointerCapture?.(id),
+    featherExtra: () => ({ idx: state.selected }),
+    selectedCurve: () => {
+      const el = state.elements[state.selected];
+      return el && el.kind === "roto" && el.shape === "bezier" && el.curve ? el.curve : null;
+    },
+    setSelectedCurve: (curve) => {
+      const el = state.elements[state.selected];
+      if (el && el.kind === "roto" && el.shape === "bezier") el.curve = curve;
+    },
+    activeAnchorIndex: () => state.activeAnchor && state.activeAnchor.el === state.selected
+      ? state.activeAnchor.point : -1,
+    setActiveAnchor: (index) => { state.activeAnchor = { el: state.selected, point: index }; },
+    addClosedRoto: (curve) => {
+      pushUndo();
+      state.elements.push({ kind: "roto", shape: "bezier", curve });
+      state.selected = state.elements.length - 1;
+      setTool("select");
+      renderElements(); renderHistory();
+      syncCropGuides(true); draw(); scheduleSubmit();
+    },
+  });
   // 裁切 region 的 stage 坐标（与 draw() 里画框同一套 ox/oy/scale）
   function regionStageRect() {
     if (!state.region) return null;
@@ -787,22 +1258,39 @@ function createPreview(node) {
   function paintSegment(a, b, erase) {
     const m = state.mctx;
     if (!m) return;
+    const lw = Math.max(2, 2 * state.brush / state.view.scale);
+    const rad = state.brush / state.view.scale;
+    const stamp = (c) => {
+      c.beginPath(); c.moveTo(a.sx, a.sy); c.lineTo(b.sx, b.sy); c.stroke();
+      if (a.sx === b.sx && a.sy === b.sy) { c.beginPath(); c.arc(b.sx, b.sy, rad, 0, Math.PI * 2); c.fill(); }
+    };
     m.save();
     // destination-out 把笔迹擦回透明，source-over 叠白色笔迹；
     // 绝不再用不透明黑色去「擦」，那会让 source-in 染红整图。
     m.globalCompositeOperation = erase ? "destination-out" : "source-over";
     m.strokeStyle = "rgba(255,255,255,1)"; m.fillStyle = m.strokeStyle;
-    m.lineWidth = Math.max(2, 2 * state.brush / state.view.scale);
-    m.lineCap = "round"; m.lineJoin = "round";
-    m.beginPath(); m.moveTo(a.sx, a.sy); m.lineTo(b.sx, b.sy); m.stroke();
-    if (a.sx === b.sx && a.sy === b.sy) { m.beginPath(); m.arc(b.sx, b.sy, state.brush / state.view.scale, 0, Math.PI * 2); m.fill(); }
-    m.restore(); state.dirtyTint = true; state.hasDrawn = true;
+    m.lineWidth = lw; m.lineCap = "round"; m.lineJoin = "round";
+    stamp(m);
+    m.restore();
+    // 红色显示层增量跟随本段笔迹：整层重建（clear+drawImage+source-in 三遍原图分辨率）
+    // 每次移动都跑会卡死精修窗口；只有全量重建（roto/撤销/加载）才置 dirtyTint。
+    const t = state.tctx;
+    if (t && state.tintReady && !state.dirtyTint) {
+      t.save();
+      t.globalCompositeOperation = erase ? "destination-out" : "source-over";
+      t.strokeStyle = "rgba(255,64,64,0.92)"; t.fillStyle = t.strokeStyle;
+      t.lineWidth = lw; t.lineCap = "round"; t.lineJoin = "round";
+      stamp(t);
+      t.restore();
+    } else {
+      state.dirtyTint = true;
+    }
+    state.hasDrawn = true;
   }
   viewport.addEventListener("pointerdown", (e) => {
     e.stopPropagation();
-    if (e.button === 1 || (e.button === 0 && state.space)) {
-      e.preventDefault(); state.panning = true; state.lastPan = { x: e.clientX, y: e.clientY };
-      viewport.setPointerCapture?.(e.pointerId); return;
+    if (isPanStart(e, { space: e.button === 0 && state.space })) {
+      e.preventDefault(); beginPan(state, e); viewport.setPointerCapture?.(e.pointerId); return;
     }
     // Shift + 左键：按住左右拖动直接调笔刷（左缩小 / 右放大），优先于裁切框把手与绘制。
     if (e.button === 0 && (e.shiftKey || state.shift)) {
@@ -814,8 +1302,10 @@ function createPreview(node) {
     }
     if (!state.img || (e.button !== 0 && e.button !== 2)) return;
     e.preventDefault();
-    // 视口拖动调上下文：左键命中裁切框把手 → 进入 ctxDrag，不落笔（与画笔互斥）
-    if (e.button === 0 && !state.space) {
+    // 视口拖动调上下文：左键命中裁切框把手 → 进入 ctxDrag，不落笔（与画笔互斥）。
+    // 任何工具下都生效（与 hover 光标一致）：roto / 选择工具下也能拖外框；仅在
+    // 正在落点的 roto 草稿中不抢占，避免点击被外框吞掉。
+    if (e.button === 0 && !state.space && !(state.tool === "roto" && state.rotoPath)) {
       const sp = stagePos(e), rect = regionStageRect();
       const handle = rect ? hitCtxHandle(sp.x, sp.y, rect.x, rect.y, rect.w, rect.h) : null;
       if (handle) {
@@ -827,17 +1317,89 @@ function createPreview(node) {
         return;
       }
     }
+    // 手绘 Bezier roto：点击落锚点、按住拖出切线柄；点首点 / 双击 / Enter / 右键闭合，Esc 取消
+    if (state.tool === "roto") { if (roto.draftDown(e, e.pointerId)) return; }
+    // roto：拖出方形/圆形填充（只写蒙版，不做 H_Painter 的描边标注）
+    if (state.tool === "rbox" || state.tool === "rellipse") {
+      if (e.button !== 0) return;
+      const p = srcPos(e);
+      const nx = clamp01(p.sx / state.iw), ny = clamp01(p.sy / state.ih);
+      state.rotoDraft = { kind: "roto", shape: state.tool === "rbox" ? "box" : "ellipse", x0: nx, y0: ny, x1: nx, y1: ny };
+      viewport.setPointerCapture?.(e.pointerId);
+      draw();
+      return;
+    }
+    // 选择：命中 Bezier 锚点/切线柄 / 选中把手 / 选中形状 / 其它 roto
+    if (state.tool === "select") {
+      if (e.button !== 0) return;
+      const sp = stagePos(e), p = srcPos(e);
+      let idx = state.selected;
+      let sel = idx >= 0 ? state.elements[idx] : null;
+      if (!sel || sel.kind !== "roto") { idx = -1; sel = null; }
+      // 选中手绘 roto：Ctrl/Cmd+Alt 点边线插锚点；Ctrl/Cmd 按锚点拖出羽化
+      if ((e.ctrlKey || e.metaKey) && roto.ctrlDown(e)) { e.preventDefault(); return; }
+      if (sel && sel.shape === "bezier" && sel.curve) {
+        const bh = hitBezierHandle(sel.curve, sp, state.view, state.iw, state.ih, 9);
+        if (bh) {
+          pushUndo();
+          state.activeAnchor = { el: idx, point: bh.index };
+          state.bezierDrag = {
+            idx, kind: bh.kind, index: bh.index,
+            orig: JSON.parse(JSON.stringify(sel.curve)),
+            start: [clamp01(p.sx / state.iw), clamp01(p.sy / state.ih)],
+          };
+          viewport.setPointerCapture?.(e.pointerId);
+          draw();
+          return;
+        }
+      }
+      let handle = sel && sel.shape !== "bezier" ? hitRotoHandle(sel, sp) : null;
+      if (!sel) {
+        idx = hitRotoAt(p);
+        if (idx < 0) { state.selected = -1; renderHistory(); draw(); return; }
+        sel = state.elements[idx];
+        state.selected = idx;
+      }
+      if (!handle) {
+        const nx = p.sx / state.iw, ny = p.sy / state.ih;
+        if (!pointInRoto(sel, nx, ny)) {
+          idx = hitRotoAt(p);
+          if (idx < 0) { state.selected = -1; renderHistory(); draw(); return; }
+          sel = state.elements[idx]; state.selected = idx;
+        }
+      }
+      pushUndo();
+      if (sel.shape === "bezier" && sel.curve) {
+        state.bezierDrag = {
+          idx, kind: "move", index: -1,
+          orig: JSON.parse(JSON.stringify(sel.curve)),
+          start: [clamp01(p.sx / state.iw), clamp01(p.sy / state.ih)],
+        };
+      } else {
+        state.rotoDrag = {
+          idx, handle: handle || null,
+          startSrc: { sx: p.sx, sy: p.sy },
+          orig: { x0: sel.x0, y0: sel.y0, x1: sel.x1, y1: sel.y1 },
+        };
+      }
+      renderHistory();
+      viewport.setPointerCapture?.(e.pointerId);
+      draw();
+      return;
+    }
+    // 画笔 / 橡皮：记入有序 elements（可撤销、可重建）
+    pushUndo();
     const p = srcPos(e), erase = e.button === 2 || state.tool === "erase";
+    const r = Math.max(1, state.brush / Math.max(1e-6, state.view.scale));
+    state.currentStroke = { kind: "stroke", erase, r, pts: [[p.sx / state.iw, p.sy / state.ih]] };
+    state.elements.push(state.currentStroke);
     state.drawing = true; state.last = { sx: p.sx, sy: p.sy, erase };
     paintSegment(p, p, erase); draw();
     viewport.setPointerCapture?.(e.pointerId);
   });
   viewport.addEventListener("pointermove", (e) => {
     e.stopPropagation();
-    if (state.panning && state.lastPan) {
-      state.panX += e.clientX - state.lastPan.x; state.panY += e.clientY - state.lastPan.y;
-      state.lastPan = { x: e.clientX, y: e.clientY }; draw(); return;
-    }
+    if (panMove(state, e)) { requestDraw(); return; }
     if (state.brushDrag) {
       const d = state.brushDrag;
       setBrush(brushSizeFromShiftDrag(d.base, e.clientX - d.startX));
@@ -861,10 +1423,50 @@ function createPreview(node) {
           if (inp) inp.value = String(val);
         }
       }
-      draw(); return;
+      requestDraw(); return;
+    }
+    // 手绘 Bezier roto：按住锚点拖动拉出对称切线柄；羽化拖动由公共控制器处理
+    if (state.rotoPath) { if (roto.draftMove(e)) return; }
+    if (state.featherDrag) { roto.moveFeather(e); return; }
+    // 选择工具拖动 Bezier 锚点 / 切线柄 / 整体移动
+    if (state.bezierDrag) {
+      const d = state.bezierDrag, el = state.elements[d.idx];
+      if (!el || el.kind !== "roto" || !el.curve) { state.bezierDrag = null; return; }
+      const nx = clamp01(p.sx / state.iw), ny = clamp01(p.sy / state.ih);
+      if (d.kind === "move") {
+        const dx = nx - d.start[0], dy = ny - d.start[1];
+        el.curve = transformBezier(d.orig, ([x, y]) => [clamp01(x + dx), clamp01(y + dy)]);
+      } else {
+        el.curve = moveBezierHandle(el.curve, d.index, d.kind, [nx, ny], !e.altKey);
+      }
+      renderElements(); requestDraw(); return;
+    }
+    // roto 拖出草稿
+    if (state.rotoDraft) {
+      const nx = clamp01(p.sx / state.iw), ny = clamp01(p.sy / state.ih);
+      state.rotoDraft.x1 = nx; state.rotoDraft.y1 = ny;
+      requestDraw(); return;
+    }
+    // roto 拖动/缩放选中形状
+    if (state.rotoDrag) {
+      const d = state.rotoDrag, el = state.elements[d.idx];
+      if (!el || el.kind !== "roto") { state.rotoDrag = null; return; }
+      const dx = (p.sx - d.startSrc.sx) / state.iw, dy = (p.sy - d.startSrc.sy) / state.ih;
+      if (d.handle) {
+        const n = resizeRoto(d.orig, d.handle, dx, dy);
+        el.x0 = n.x0; el.y0 = n.y0; el.x1 = n.x1; el.y1 = n.y1;
+      } else {
+        const w = d.orig.x1 - d.orig.x0, h = d.orig.y1 - d.orig.y0;
+        let x0 = Math.max(0, Math.min(1 - w, d.orig.x0 + dx));
+        let y0 = Math.max(0, Math.min(1 - h, d.orig.y0 + dy));
+        el.x0 = x0; el.y0 = y0; el.x1 = x0 + w; el.y1 = y0 + h;
+      }
+      renderElements();
+      requestDraw(); return;
     }
     if (state.drawing && state.last) {
       paintSegment(state.last, p, state.last.erase);
+      state.currentStroke?.pts.push([p.sx / state.iw, p.sy / state.ih]);
       state.last = { sx: p.sx, sy: p.sy, erase: state.last.erase };
     } else {
       // hover 命中把手 → 箭头光标提示可调尺寸；否则画笔准星。
@@ -873,11 +1475,42 @@ function createPreview(node) {
       const handle = rect ? hitCtxHandle(sp.x, sp.y, rect.x, rect.y, rect.w, rect.h) : null;
       applyCursor(handle);
     }
-    draw();
+    requestDraw();
   });
   const finish = (e) => {
     e?.stopPropagation?.();
-    if (state.drawing) { state.drawing = false; state.last = null; scheduleSubmit(); }
+    roto.draftUp();
+    if (state.featherDrag) { roto.endFeather(); return; }
+    if (state.bezierDrag) {
+      state.bezierDrag = null;
+      renderElements(); renderHistory();
+      syncCropGuides(true); draw(); scheduleSubmit();
+    }
+    if (state.rotoDraft) {
+      const el = state.rotoDraft;
+      state.rotoDraft = null;
+      const ax = Math.min(el.x0, el.x1), bx = Math.max(el.x0, el.x1);
+      const ay = Math.min(el.y0, el.y1), by = Math.max(el.y0, el.y1);
+      if (bx - ax > 0.002 && by - ay > 0.002) {
+        pushUndo();
+        el.x0 = ax; el.x1 = bx; el.y0 = ay; el.y1 = by;
+        state.elements.push(el);
+        state.selected = state.elements.length - 1;
+        setTool("select");
+        renderElements(); renderHistory();
+        syncCropGuides(true); draw(); scheduleSubmit();
+      } else draw();
+    }
+    if (state.rotoDrag) {
+      state.rotoDrag = null;
+      renderElements(); renderHistory();
+      syncCropGuides(true); draw(); scheduleSubmit();
+    }
+    if (state.drawing) {
+      state.drawing = false; state.last = null; state.currentStroke = null;
+      renderHistory();
+      scheduleSubmit();
+    }
     if (state.brushDrag) {
       state.brushDrag = null;
       if (e) {
@@ -896,7 +1529,7 @@ function createPreview(node) {
       // ctx widget 已写回；标线随参数实时重算，无需 POST。和「上下文」面板一致。
       node.setDirtyCanvas?.(true, true);
     }
-    state.panning = false; state.lastPan = null;
+    endPan(state);
   };
   viewport.addEventListener("pointerup", finish);
   viewport.addEventListener("pointercancel", finish);
@@ -908,21 +1541,29 @@ function createPreview(node) {
     state.inside = false; state.hover = null; applyCursor(null); draw();
   });
   viewport.addEventListener("contextmenu", (e) => { e.preventDefault(); e.stopPropagation(); });
+  viewport.addEventListener("dblclick", (e) => {
+    if (state.tool !== "roto" || !state.rotoPath) return;
+    e.preventDefault?.(); e.stopPropagation?.();
+    roto.closeDraft();
+  });
   viewport.addEventListener("wheel", (e) => {
     if (!state.img) return;
     e.preventDefault(); e.stopPropagation();
-    const p = stagePos(e), v = state.view;
-    const sx = (p.x - v.ox) / v.scale, sy = (p.y - v.oy) / v.scale;
-    state.zoom = Math.max(0.15, Math.min(8, state.zoom * (e.deltaY < 0 ? 1.12 : 1 / 1.12)));
-    draw();
-    state.panX = p.x - sx * v.scale - (canvas.width - state.iw * v.scale) / 2;
-    state.panY = p.y - sy * v.scale - (canvas.height - state.ih * v.scale) / 2;
-    draw();
+    const p = stagePos(e);
+    wheelZoomAt(state, e, {
+      x: p.x, y: p.y, cw: canvas.width, ch: canvas.height,
+      iw: state.iw, ih: state.ih, min: 0.15, max: 8, draw,
+    });
   }, { passive: false });
   const isShift = (e) => e.key === "Shift" || e.code === "ShiftLeft" || e.code === "ShiftRight";
   const onKeyDown = (e) => {
     if (e.code === "Space" && state.inside) { e.preventDefault(); state.space = true; }
     if (isShift(e) && state.inside) { state.shift = true; applyCursor(state.hoverHandle); }
+    if (roto.handleKeyDown(e)) return;
+    if ((e.key === "Delete" || e.key === "Backspace") && state.selected >= 0 && state.inside) {
+      e.preventDefault?.();
+      removeElement(state.selected);
+    }
   };
   const onKeyUp = (e) => {
     if (e.code === "Space") state.space = false;
@@ -942,18 +1583,21 @@ function createPreview(node) {
   /* 动作按钮一律用 click：pointerdown 会被 DOM widget overlay 在 capture 阶段
      拦截/转发给画布，双渲染器下按钮会失灵。pointerdown 只用于阻止拖动节点。 */
   for (const [btn, fn] of [
-    ...[paintBtn, eraseBtn].map((b) => [b, () => {
-      state.tool = b.dataset.tool;
-      paintBtn.classList.toggle("on", state.tool === "paint"); eraseBtn.classList.toggle("on", state.tool === "erase");
-    }]),
+    ...TOOL_BTNS.map((b) => [b, () => setTool(b.dataset.tool)]),
+    [undoBtn, () => undo()],
+    [redoBtn, () => redo()],
     [zout, () => { state.zoom = Math.max(0.15, state.zoom / 1.2); draw(); }],
     [zin, () => { state.zoom = Math.min(8, state.zoom * 1.2); draw(); }],
     [fit, () => { state.zoom = 1; state.panX = state.panY = 0; draw(); }],
     [clear, () => {
       if (!state.mctx) return;
       clearTimeout(state.submitTimer);
+      pushUndo();
+      state.elements = []; state.baseMask = null; state.selected = -1;
+      clearHistory();
       state.mctx.clearRect(0, 0, state.iw, state.ih);
       state.hasDrawn = false; state.dirtyTint = true;
+      renderHistory();
       syncCropGuides(true); draw();
       // 清空 = 没有蒙版：widget 置空，执行时回退上游 MASK。
       if (state.maskWidget?.value) {
@@ -965,14 +1609,16 @@ function createPreview(node) {
     }],
     [invert, () => {
       if (!state.mctx) return;
-      const im = state.mctx.getImageData(0, 0, state.iw, state.ih), d = im.data;
-      for (let i = 0; i < d.length; i += 4) {
-        const a = d[i + 3];
-        d[i] = d[i + 1] = d[i + 2] = 255;
-        d[i + 3] = 255 - a;
-      }
-      state.mctx.putImageData(im, 0, 0);
-      state.hasDrawn = true; state.dirtyTint = true; draw(); scheduleSubmit();
+      pushUndo();
+      state.elements.push({ kind: "invert" });
+      renderElements(); renderHistory();
+      draw(); scheduleSubmit();
+    }],
+    [holeBtn, () => {
+      state.fillHoles = !state.fillHoles;
+      holeBtn.classList.toggle("on", state.fillHoles);
+      renderElements(); draw(); scheduleSubmit();
+      status.textContent = state.fillHoles ? "补洞：开（封闭区域自动填满）" : "补洞：关";
     }],
     [fallback, () => {
       clearTimeout(state.submitTimer);
@@ -982,8 +1628,12 @@ function createPreview(node) {
         try { app.graph?.change?.(); } catch (_) {}
       }
       if (state.mctx) {
+        pushUndo();
+        state.elements = []; state.baseMask = null; state.selected = -1;
+        clearHistory();
         state.mctx.clearRect(0, 0, state.iw, state.ih);
         state.hasDrawn = false; state.dirtyTint = true;
+        renderHistory();
         syncCropGuides(true); draw();
       }
       status.textContent = "已回退上游 MASK";
@@ -1006,7 +1656,8 @@ function createPreview(node) {
   brush.addEventListener("pointerdown", (e) => e.stopPropagation());
   brush.addEventListener("input", () => setBrush(brush.value));
 
-  paintBtn.classList.add("on");
+  setTool("paint");
+  renderHistory();
   // 参数 widget 变化立即重绘标线：draw() 内按参数签名只重算 region，不重扫蒙版像素。
   const GUIDE_WIDGETS = new Set(["size_mode", "target", "multiple", "context_px", "mask_grow", "softness",
     "ctx_top", "ctx_bottom", "ctx_left", "ctx_right"]);

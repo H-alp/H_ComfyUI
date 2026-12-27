@@ -18,31 +18,47 @@ def as_scalar(value, default=None):
     return default if value is None else value
 
 
+def _image_key_no(key):
+    """Autogrow 槽名取末尾数字（image_1 / images.image_2 / image3），非法排最后。"""
+    tail = str(key).rsplit("_", 1)[-1] if "_" in str(key) else str(key)
+    digits = "".join(ch for ch in tail if ch.isdigit())
+    return int(digits) if digits else 10 ** 6
+
+
+def _collect_frames(items, out, depth=0):
+    """递归展平：tensor / list（含嵌套）/ dict（Autogrow 槽包）。"""
+    if depth > 4:
+        return
+    if isinstance(items, torch.Tensor):
+        if items.numel() == 0:
+            return
+        if items.dim() == 3:
+            items = items.unsqueeze(0)
+        if items.dim() != 4:
+            return
+        for i in range(int(items.shape[0])):
+            out.append(items[i:i + 1])
+    elif isinstance(items, dict):
+        for k in sorted(items.keys(), key=_image_key_no):
+            _collect_frames(items[k], out, depth + 1)
+    elif isinstance(items, (list, tuple)):
+        for item in items:
+            _collect_frames(item, out, depth + 1)
+
+
 def frames_from_input(images):
     """IMAGE 输入 -> [单帧 4D BHWC tensor, ...]，保留各帧原始尺寸。
 
-    兼容三种来源：
+    兼容四种来源：
       * list of tensor（Pixaroma OUTPUT_IS_LIST，每图可不同尺寸）：逐项拆帧；
       * 单个 4D batch tensor（H_ImageBatchPad / LoadImage batch）：按 batch 拆帧；
-      * 3D tensor 单图：补 batch 维。
-    None / 非 tensor / 空张量跳过，绝不抛异常。
+      * 3D tensor 单图：补 batch 维；
+      * Autogrow dict（V3，键 image_1..N 或带前缀）：按槽号排序后展平。
+    嵌套 list（INPUT_IS_LIST 包一层）也会被展平。None / 非 tensor / 空张量跳过，
+    绝不抛异常。
     """
     if images is None:
         return []
-    if isinstance(images, torch.Tensor):
-        items = [images]
-    elif isinstance(images, (list, tuple)):
-        items = list(images)
-    else:
-        return []
     out = []
-    for item in items:
-        if not isinstance(item, torch.Tensor) or item.numel() == 0:
-            continue
-        if item.dim() == 3:
-            item = item.unsqueeze(0)
-        if item.dim() != 4:
-            continue
-        for i in range(int(item.shape[0])):
-            out.append(item[i:i + 1])
+    _collect_frames(images, out)
     return out

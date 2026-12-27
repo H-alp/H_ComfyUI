@@ -241,7 +241,14 @@ def json_to_boxes(raw, max_boxes=MAX_BOXES, img_w=None, img_h=None):
     ch = _num(img_h) or 1024.0
     if isinstance(data, dict):
         key = next((k for k in _IMPORT_KEYS if isinstance(data.get(k), list)), None)
-        data = data[key] if key else []
+        cd = data.get("compositional_deconstruction") if key is None else None
+        if isinstance(cd, dict):
+            # Ideogram 4.6 text_to_image_v1 的框在 compositional_deconstruction.elements 内；
+            # 仅当既有白名单未命中时才解包，MOSS 等格式完全走原路径。
+            cd_key = next((k for k in _IMPORT_KEYS if isinstance(cd.get(k), list)), None)
+            data = cd[cd_key] if cd_key is not None else cd
+        else:
+            data = data[key] if key else []
     if not isinstance(data, list):
         return {"boxes": [], "warnings": ["未找到框数组（期望数组或 boxes/elements/layout 字段）"]}
 

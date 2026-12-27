@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """HXD 节点执行耗时统计（右下角时间徽章的后端）。
 
+不新增节点、不改注册，import 时挂两处钩子：
 1. PromptServer.send_sync 拦截 execution_start/executing，记录每个 exec id 的开始时刻；
 2. execution.execute wrapper 算出实际耗时，写内存表并经 WS 事件 hxd.profiler.executed 推前端。
 

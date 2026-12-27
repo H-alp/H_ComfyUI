@@ -113,12 +113,22 @@ function formatTime(ms) {
   return n >= 1000 ? (n / 1000).toFixed(2) + "s" : Math.round(n) + "ms";
 }
 
+/** 子图执行期间，根容器徽章 = 已完成内部节点累计 + 当前内部节点实时耗时。 */
+function activeContainerLiveMs(id, now) {
+  if (!activeId || !id) return null;
+  const root = activeId.split(":")[0];
+  if (root === activeId || id !== root) return null;
+  return (Number(timings.get(root)) || 0) + Math.max(0, now - activeStart);
+}
+
 function badgeText(node) {
   if (!enabled) return "";
   const id = getExecId(node);
   if (activeId && id === activeId) {
     return formatTime(performance.now() - activeStart);
   }
+  const live = activeContainerLiveMs(id, performance.now());
+  if (live != null) return formatTime(live);
   if (cachedIds.has(id) && !timings.has(id)) return "cached";
   const ms = timings.get(id);
   return ms == null ? "" : formatTime(ms);
@@ -164,7 +174,10 @@ function walkGraph(graph, callback) {
 /* ---------------- Vue 渲染器：DOM 徽章（右下角） ---------------- */
 
 function updateDomBadge(node, text) {
-  const nodeEl = document.querySelector(`[data-node-id="${node.id}"]`);
+  const key = String(node.id);
+  const nodeEl = document.querySelector(`[data-node-id="${key}"]`)
+    || document.querySelector(`[data-node-id="root:${key}"]`)
+    || document.querySelector(`[data-node-id$=":${key}"]`);
   if (!nodeEl) return;
   let badge = nodeEl.querySelector(".hxd-profiler-badge");
   if (!text) {
@@ -214,7 +227,9 @@ function updateLive() {
   if (!activeId) return;
   refreshNode(findNodeById(activeId));
   // activeId 是后端给的 display_node（子图内部为冒号路径），
-  // findNodeById 已支持逐层解析，刷新的就是正在执行的那个节点。
+  // findNodeById 已支持逐层解析；根容器徽章也要同步跟着实时跳动。
+  const root = activeId.split(":")[0];
+  if (root !== activeId) refreshNode(findNodeById(root));
 }
 
 function startTicker() {
@@ -289,6 +304,7 @@ app.registerExtension({
       } else {
         activeId = null;
         activeStart = 0;
+        stopTicker();
       }
     });
 
@@ -306,7 +322,8 @@ app.registerExtension({
         timings.set(id, Number(detail.execution_time) || 0);
       }
       refreshNode(findNodeById(id));
-      if (activeId === id) {
+      // 子图内部节点（冒号路径）结束只是本轮子图的一步，容器徽章还要继续实时计时
+      if (activeId === id && !activeId.includes(":")) {
         activeId = null;
         stopTicker();
       }

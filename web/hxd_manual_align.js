@@ -6,7 +6,7 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import {
   watchPanelSource, scheduleRefresh, runWorkflowOnce,
-} from "./hxd_shared/panel_source.mjs?v=20261224c";
+} from "./hxd_shared/panel_source.mjs?v=20261227a";
 import {
   CLASS, HIDDEN_INPUT, MAX_PAIRS,
   readStack, writeStack, injectedStackState, ensureEdgeWithPair,
@@ -560,7 +560,6 @@ function createEditor(node) {
       if (!state.pending) { setStatus("请先在参考图上点一个点"); return; }
       // 按当前两帧号找/建边并一次写入首对点。绝不能"先建空边落盘再补点"：
       // writeStack 会过滤 pairs 为空的边，导致点对丢失、只剩 pending 被清空
-      // （用户实测"参考图点完、翻到帧2点第二下，参考图的点没了"）。
       const a = panes[0].frame, b = panes[1].frame;
       if (a === b) { setStatus("两侧帧号相同，请翻页选不同的两帧再打点"); return; }
       const made = ensureEdgeWithPair(readStack(node).edges, a, b,
@@ -836,7 +835,6 @@ app.registerExtension({
   async beforeRegisterNodeDef(nodeType, nodeData) {
     if (nodeData.name !== CLASS) return;
     injectCSS();
-    console.log("[HXD.ManualAlign] 双画板打点已加载（十字+放大镜+逐对删除）");
     const created = nodeType.prototype.onNodeCreated;
     nodeType.prototype.onNodeCreated = function () {
       const result = created?.apply(this, arguments);
