@@ -350,7 +350,8 @@ def _global_fill_holes(mask):
         return mask
 
 
-def build_final_mask(width, height, marks, paint=None, marks_blur=0.0, fill_holes=False):
+def build_final_mask(width, height, marks, paint=None, marks_blur=0.0, fill_holes=False,
+                     roto_stroke=True):
     """最终 MASK（0..1 float，H×W），与 sketch.py 的 repeat(batch) 对接。
 
     - paint 缺失 / 坏数据 -> 旧 build_mask（逐位一致）
@@ -361,9 +362,11 @@ def build_final_mask(width, height, marks, paint=None, marks_blur=0.0, fill_hole
       只改遮罩，render_layers 的彩色标注保持锐利（与出图无关）。
     - fill_holes=True -> 顶层全局补洞：并集后再把完全封闭的孔洞填满
       （仅描边的框/圆/roto 闭环、自由画笔闭环都能被填上）。
+    - roto_stroke=False -> roto 只写填充区域，不画描边环与轮廓外扩。
     """
     height, width = int(height), int(width)
-    base_mask = np.asarray(build_mask(width, height, marks), dtype=np.float32) / 255.0
+    base_mask = np.asarray(build_mask(width, height, marks, roto_stroke=roto_stroke),
+                           dtype=np.float32) / 255.0
     marks_blur = max(0.0, min(64.0, _num(marks_blur, 0.0)))
     if marks_blur > 0 and base_mask.any():
         base_mask = _blur_channel(base_mask, marks_blur)

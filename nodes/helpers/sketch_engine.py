@@ -220,6 +220,9 @@ def parse_state(raw):
         "prompt_on": data.get("promptOn") is not False,
         "blur": blur,
         "fill_holes": data.get("fillHoles") is True,
+        # rotoStroke: 前端「roto 描边」开关；缺省 True 保持旧工作流逐位一致。
+        # False 时 roto 在 MASK 中只写填充区域，不画描边环与轮廓外扩。
+        "roto_stroke": data.get("rotoStroke") is not False,
     }
 
 
@@ -704,7 +707,7 @@ def render_layers(W, H, marks, font_path):
     return layers
 
 
-def _draw_mask_fill(img, d, m, W, H, lw, P, ang):
+def _draw_mask_fill(img, d, m, W, H, lw, P, ang, stroke_outline=True):
     """Draw the filled mask region of one mark onto a Pillow "L" draw context."""
     hw = lw / 2.0
     t = m["type"]
@@ -715,7 +718,8 @@ def _draw_mask_fill(img, d, m, W, H, lw, P, ang):
                           center=_rot_center(m, W, H))
         if cclosed and len(cpx) >= 3:
             d.polygon(cpx, fill=255)
-            d.line(cpx + [cpx[0]], fill=255, width=max(1, int(round(lw)) + 1), joint="curve")
+            if stroke_outline or t != "roto":
+                d.line(cpx + [cpx[0]], fill=255, width=max(1, int(round(lw)) + 1), joint="curve")
         elif len(cpx) >= 2:
             band = max(1, int(round(lw * 3)))
             d.line(cpx, fill=255, width=band, joint="curve")
@@ -819,7 +823,7 @@ def _is_roto_feather(m):
     return has_feather(parse_curve(m.get("curve")))
 
 
-def build_mask(W, H, marks):
+def build_mask(W, H, marks, roto_stroke=True):
     """White where an inpaint should work, as a Pillow "L" image.
 
     A box, a circle and a closed loop give their inside plus their own line (so
@@ -831,8 +835,18 @@ def build_mask(W, H, marks):
     Mark flags: outline=True keeps only the stroked ring (width = lw) instead of
     filling the inside; opacity 0..1 scales its mask strength (alpha-over in
     drawing order); roto curve feather expands a soft ramp outward from the path.
-    Without any flag the legacy painter runs unchanged.
+    roto_stroke=False suppresses roto's outline ring and contour dilation, keeping
+    only the filled region (including feather). Without any flag the legacy
+    painter runs unchanged.
     """
+    if roto_stroke is False:
+        eff = []
+        for m in marks:
+            if m["type"] == "roto" and m.get("outline") is True:
+                m = dict(m)
+                m.pop("outline", None)
+            eff.append(m)
+        marks = eff
     long_side = max(W, H)
     blend = any(
         m.get("outline") is True or float(m.get("opacity", 1.0)) < 1.0 or _is_roto_feather(m)
@@ -845,7 +859,7 @@ def build_mask(W, H, marks):
             lw = line_px(m["w"], long_side, m.get("stroke"))
             P = _rotated_px(m, W, H)
             ang = m.get("rot", 0.0) or 0.0
-            _draw_mask_fill(img, d, m, W, H, lw, P, ang)
+            _draw_mask_fill(img, d, m, W, H, lw, P, ang, stroke_outline=roto_stroke)
         return img
 
     acc = np.zeros((H, W), dtype=np.float32)
@@ -878,7 +892,7 @@ def build_mask(W, H, marks):
             d = ImageDraw.Draw(tmp)
             P = _rotated_px(m, W, H)
             ang = m.get("rot", 0.0) or 0.0
-            _draw_mask_fill(tmp, d, m, W, H, lw, P, ang)
+            _draw_mask_fill(tmp, d, m, W, H, lw, P, ang, stroke_outline=roto_stroke)
             src = (np.asarray(tmp, dtype=np.float32) / 255.0) * op
             acc = acc + src * (1.0 - acc)
     out = np.clip(np.rint(acc * 255.0), 0, 255).astype(np.uint8)

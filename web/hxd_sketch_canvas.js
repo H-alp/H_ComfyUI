@@ -220,6 +220,8 @@ function injectedState(node) {
   }
   // 顶层全局补洞：无笔迹时（仅框/圆/roto 闭环）也会写在这里，必须随状态一起回读。
   if (raw && raw.fillHoles === true) out.fillHoles = true;
+  // roto 描边开关必须随 hidden SketchState 一起注入，否则后端始终按缺省 True 画描边环。
+  if (raw && raw.rotoStroke === false) out.rotoStroke = false;
   const paint = readPaint(node);
   if (paint) out.paint = paint;
   return out;
@@ -613,15 +615,14 @@ function createPreview(node) {
   const outlineCheck = document.createElement("input");
   outlineCheck.type = "checkbox"; outlineCheck.checked = state.rotoStroke;
   outlineCheck.className = "hxd-sk-outline";
-  outlineCheck.title = "roto 描边：关闭后 roto 不再画彩色轮廓线，只保留淡色区域与金色虚线编辑引导；即时作用于已画 roto，纯显示开关，不影响蒙版与出图";
+  outlineCheck.title = "roto 描边：关闭后 roto 不再画彩色轮廓线与金色虚线引导，生成的蒙版也只保留填充区域、不画描边轮廓；即时作用于已画 roto";
   outlineLabel.title = outlineCheck.title;
   outlineLabel.append(outlineCheck, document.createTextNode("roto 描边")); paintbar.append(outlineLabel);
   outlineCheck.addEventListener("change", () => {
     state.rotoStroke = outlineCheck.checked;
     node.properties = node.properties || {};
     node.properties.hxdSketchOutline = outlineCheck.checked;
-    node.setDirtyCanvas?.(true, true);
-    try { app.graph?.change?.(); } catch (_) {}
+    commit();
     draw();
   });
 
@@ -656,6 +657,8 @@ function createPreview(node) {
       blur: state.blurRadius,
       // 顶层补洞：无笔迹时（仅描边形状闭环等）也生效；同时保留在 paint 内兼容旧版。
       fillHoles: state.fillHoles,
+      // roto 描边开关透传到后端：关闭后 roto 只写填充区域，不画描边环与轮廓外扩。
+      rotoStroke: state.rotoStroke,
     };
     // 像素笔迹层：导出透明底彩色 RGBA PNG（rgb 字段）。后端合成到 image 并用 alpha 做蒙版。
     // 无笔迹时不写 paint（走旧路径）；source 恒 union。
@@ -1028,8 +1031,8 @@ function createPreview(node) {
         }
         if (state.rotoStroke) {
           ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.lineJoin = "round"; ctx.stroke();
+          ctx.strokeStyle = "rgba(255,210,26,.9)"; ctx.lineWidth = 1.2; ctx.setLineDash([5, 4]); ctx.stroke();
         }
-        ctx.strokeStyle = "rgba(255,210,26,.9)"; ctx.lineWidth = 1.2; ctx.setLineDash([5, 4]); ctx.stroke();
         ctx.restore();
       } else if (m.type === "arrow") {
         const a = pts[pts.length - 2], b = pts[pts.length - 1];
@@ -1959,10 +1962,12 @@ function createPreview(node) {
     state.fillHoles = src?.fillHoles === true || state.savedPaint?.fillHoles === true;
     fillCheck.checked = state.fillHoles;
   }
-  // roto 描边显示开关（节点级 UI 偏好，存 node.properties，与 SketchState 解耦）
+  // roto 描边开关（节点级偏好存 node.properties，同时透传 SketchState.rotoStroke 供后端去描边）
   function syncRotoStroke(owner) {
     state.rotoStroke = owner?.properties?.hxdSketchOutline !== false;
     outlineCheck.checked = state.rotoStroke;
+    // 旧工作流只持久化了 hxdSketchOutline=false，补齐 SketchState 使后端 MASK 立即一致
+    if (state.rotoStroke === false && readState(node)?.rotoStroke !== false) commit();
   }
   syncPaintParams(saved);
   state.syncPaintParams = syncPaintParams;
