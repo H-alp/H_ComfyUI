@@ -16,6 +16,7 @@ import math
 
 import numpy as np
 import torch
+from comfy_api.latest import io
 
 from .helpers.image_inputs import as_scalar, frames_from_input
 from .helpers.panorama_engine import solve_homography_n, diagnose_edge_outliers
@@ -296,52 +297,77 @@ def render_preview(ref_image, tgt_image, pairs, max_side=512):
         return torch.zeros((1, 8, 8, 3), dtype=torch.float32)
 
 
-class HManualAlign:
-    # 上游图像组（OUTPUT_IS_LIST）一次整包收到；不展开成逐帧调用。
-    INPUT_IS_LIST = True
+MANUAL_ALIGN_DESCRIPTION = (
+    "逐图手动打点：image_1 接入后自动出现 image_2、image_3…（最多 50），每槽接一张图，"
+    "不同尺寸也行；整叠图像组（如 Load Image (path) 的 image_group）或同尺寸 IMAGE batch "
+    "也可整包接在 image_1。双画板翻页选任意两帧，在同一特征上各点一下形成一对（每对边≥4 点）。"
+    "输出的 edges_json 接 H_ImageAlign 的 edge_json，按两两配对建 view graph 求各图单应；"
+    "不要求每图都与主图重叠，只要图连通即可拼任意张。\n\n"
+    "操作：先用两侧「◀ ▶」翻到要配对的相邻两帧（如 帧1↔帧2），左键先左图点特征、"
+    "再右图点同一特征成一对；翻到下两帧继续打点，每配一对自动生成一条边。"
+    "滚轮以光标为中心放大，拖动平移，列表逐对/逐边删除，清空全清。"
+    "十字准星 + 跟随选中点的放大镜帮助精确落点，选中后按方向键逐像素微调（Shift×10）。\n"
+    "运行后画板会对每条边做留一法诊断：同名关系最可疑的点在画板上标红色十字+红圈+⚠，"
+    "列表行也标红并写「可疑，优先重打」；编号与列表一致（第 1 对起）。"
+    "重打后重新 Run 即刷新红点。注意红点只提示点位冲突，若场景有视差/大平移，"
+    "重打也未必能出大图。"
+)
 
-    DESCRIPTION = (
-        "整叠手动打点：把主图在内的所有图做成图像组（不同尺寸图片列表，如 LoadImagePath "
-        "多图模式 / Pixaroma Load Images from Folder）或同尺寸 IMAGE batch 接到 images，"
-        "双画板翻页选任意两帧，在同一特征上各点一下形成一对（每对边≥4 点）。"
-        "输出的 edges_json 接 H_ImageAlign 的 edge_json，按两两配对建 view graph 求各图单应；"
-        "不要求每图都与主图重叠，只要图连通即可拼任意张。\n\n"
-        "操作：先用两侧「◀ ▶」翻到要配对的相邻两帧（如 帧1↔帧2），左键先左图点特征、"
-        "再右图点同一特征成一对；翻到下两帧继续打点，每配一对自动生成一条边。"
-        "滚轮以光标为中心放大，拖动平移，列表逐对/逐边删除，清空全清。"
-        "十字准星 + 跟随选中点的放大镜帮助精确落点，选中后按方向键逐像素微调（Shift×10）。\n"
-        "运行后画板会对每条边做留一法诊断：同名关系最可疑的点在画板上标红色十字+红圈+⚠，"
-        "列表行也标红并写「可疑，优先重打」；编号与列表一致（第 1 对起）。"
-        "重打后重新 Run 即刷新红点。注意红点只提示点位冲突，若场景有视差/大平移，"
-        "重打也未必能出大图。"
-    )
-    CATEGORY = "⚙️ HXD/🧪 Beta"
-    FUNCTION = "run"
-    RETURN_TYPES = ("STRING", "STRING", "IMAGE", "STRING")
-    RETURN_NAMES = ("points_json", "homography", "preview", "edges_json")
-    OUTPUT_TOOLTIPS = (
-        "保留口（当前为空）：早期 pair 模式的点对 JSON，现已不用。",
-        "多条边的诊断汇总 JSON（边数、帧数、参考帧）。",
-        "整叠首帧的带十字编号预览。",
-        "两两配对边 JSON，接 H_ImageAlign 的 edge_json 口。",
-    )
+
+class HManualAlign(io.ComfyNode):
+    DESCRIPTION = MANUAL_ALIGN_DESCRIPTION
 
     @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "images": ("IMAGE", {"tooltip": "唯一图像入口：图像组（不同尺寸图片列表）或整叠 IMAGE batch，画板翻页选任意两帧打点"}),
-                "reference_index": ("INT", {"default": 1, "min": 1, "max": 100, "step": 1,
-                                            "tooltip": "参考帧序号，写进 edges_json，默认图1"}),
-            },
-            "hidden": {
-                "PointsState": "STRING",
-                "unique_id": "UNIQUE_ID",
-            },
-        }
+    def define_schema(cls):
+        template = io.Autogrow.TemplateNames(
+            io.Image.Input(
+                "image",
+                tooltip="单张图：接入 image_1 后自动出现 image_2、image_3…",
+            ),
+            names=["image_%d" % i for i in range(1, 51)],
+            min=1,
+        )
+        return io.Schema(
+            node_id="H_ManualAlign",
+            display_name="H_ManualAlign",
+            category="⚙️ HXD/🧪 Beta",
+            description=MANUAL_ALIGN_DESCRIPTION,
+            # 整包接收（图像组/无限定 list 不逐帧展开），与 H_ImageAlign 一致。
+            is_input_list=True,
+            # 前端 graphToPrompt 注入的 hidden PointsState 需一并收进 execute。
+            accept_all_inputs=True,
+            hidden=[io.Hidden.unique_id],
+            inputs=[
+                io.Autogrow.Input(
+                    "images", template=template, display_name="images",
+                    tooltip="逐图输入：image_1 接入后自动出现 image_2…（最多 50）；也兼容整叠图像组 / 同尺寸 batch 整包接在 image_1",
+                ),
+                io.Int.Input("reference_index", default=1, min=1, max=100, step=1,
+                             tooltip="参考帧序号，写进 edges_json，默认图1"),
+            ],
+            outputs=[
+                io.String.Output(
+                    "points_json",
+                    tooltip="保留口（当前为空）：早期 pair 模式的点对 JSON，现已不用。",
+                ),
+                io.String.Output(
+                    "homography",
+                    tooltip="多条边的诊断汇总 JSON（边数、帧数、参考帧）。",
+                ),
+                io.Image.Output(
+                    "preview",
+                    tooltip="整叠首帧的带十字编号预览。",
+                ),
+                io.String.Output(
+                    "edges_json",
+                    tooltip="两两配对边 JSON，接 H_ImageAlign 的 edge_json 口。",
+                ),
+            ],
+        )
 
-    def run(self, images=None, PointsState=None, unique_id=None, reference_index=1):
-        # INPUT_IS_LIST=True：所有入参都是 list，widget/hidden 取首项归一。
+    @staticmethod
+    def _run_core(images=None, PointsState=None, unique_id=None, reference_index=1):
+        # is_input_list=True：所有入参都是 list，widget/隐藏入参取首项归一。
         PointsState = as_scalar(PointsState, None)
         unique_id = as_scalar(unique_id, None)
         reference_index = int(as_scalar(reference_index, 1) or 1)
@@ -373,7 +399,8 @@ class HManualAlign:
         summary = {"mode": "stack", "edges": len(stack["edges"]),
                    "frames": n_frames, "saved_frames": len(stack_frame_refs),
                    "reference": reference_index,
-                   "input_kind": "list" if isinstance(images, (list, tuple)) else "batch",
+                   "input_kind": ("autogrow" if isinstance(images, dict)
+                                  else ("list" if isinstance(images, (list, tuple)) else "batch")),
                    "suspect_points": suspect_detail}
         homo_json = json.dumps(summary, ensure_ascii=False)
         # 预览取首帧（不同尺寸列表只取第一张，不 padding、不拉伸）。
@@ -382,9 +409,7 @@ class HManualAlign:
         result = ("", homo_json, preview, edges_json)
 
         if unique_id is None:
-            # 离线测试 / 无 id 场景：panel_ui 会把结果包成 {ui,result} dict，
-            # 这里直接返回裸四元组，保持节点输出契约稳定。
-            return result
+            return result, None
         try:
             # ComfyUI 的 UI payload 每个值必须是可迭代 list（get_output_from_returns
             # 会做 [y for x in uis for y in x[k]]）——写标量 int 会抛
@@ -392,9 +417,23 @@ class HManualAlign:
             extra = {"hxd_manual_align_pairs": [[]],
                      "hxd_manual_align_frames": [len(stack_frame_refs)],
                      "hxd_manual_align_suspects": [json.dumps(suspects, ensure_ascii=False)]}
-            return panel_ui(first, unique_id, result, extra=extra)
+            wrapped = panel_ui(first, unique_id, result, extra=extra)
+            return result, wrapped.get("ui") if isinstance(wrapped, dict) else None
         except Exception:
-            return result
+            return result, None
+
+    def run(self, images=None, PointsState=None, unique_id=None, reference_index=1):
+        """离线测试 / 兼容入口，签名与旧版一致。"""
+        return self._run_core(images, PointsState, unique_id, reference_index)[0]
+
+    @classmethod
+    def execute(cls, images=None, reference_index=None, **kwargs):
+        PointsState = as_scalar(kwargs.get("PointsState"), None)
+        unique_id = getattr(cls.hidden, "unique_id", None)
+        if unique_id is None:
+            unique_id = as_scalar(kwargs.get("unique_id"), None)
+        result, ui = cls._run_core(images, PointsState, unique_id, reference_index)
+        return io.NodeOutput(*result, ui=ui)
 
 
 NODE_CLASS_MAPPINGS = {"H_ManualAlign": HManualAlign}

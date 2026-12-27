@@ -1,6 +1,6 @@
-// H_ManualAlign —— 整叠翻页手动打点，两两配对建 view graph（十字准星 + 放大镜）。
-// 图源只被动接收：images 整叠 IMAGE 由后端逐帧存成固定名 temp 图，画板翻页读取，
-// 绝不 graphToPrompt / POST /prompt 去重跑上游链。
+// H_ManualAlign —— 逐图翻页手动打点，两两配对建 view graph（十字准星 + 放大镜）。
+// 图源只被动接收：image_1..image_50 逐图输入由后端逐帧存成固定名 temp 图，画板翻页读取，
+// 绝不 POST /prompt 去重跑上游链。
 // 打点状态存 node.properties，hidden PointsState 在 graphToPrompt 时注入。
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
@@ -531,7 +531,7 @@ function createEditor(node) {
   /** 初始化翻页画板 UI（本节点只有整叠 stack 一种模式）。 */
   function initUI() {
     if (state.disposed) return;
-    if (!state.frameImgs.length) setStatus("请把整叠 IMAGE 接到 images 口并运行一次");
+    if (!state.frameImgs.length) setStatus("请接 image_1（接入后自动出现 image_2…）并运行一次");
     panes.forEach((p) => {
       p.frame = Math.min(p.side === "ref" ? 1 : 2, Math.max(1, state.frameImgs.length || 2));
     });
@@ -810,9 +810,11 @@ function createEditor(node) {
   };
   state.fitCanvas = fitCanvas;
 
+  // Autogrow 子槽前端名为 images.image_1..image_50，逐槽匹配上游执行完成。
+  const autoImageSlots = Array.from({ length: 50 }, (_, i) => `images.image_${i + 1}`);
   state.unwatch = watchPanelSource(node, () => {}, () => {
     scheduleRefresh(state, () => state.refresh());
-  }, ["images"]);
+  }, autoImageSlots);
   paneObserve(panes, fitCanvas, state);
   initUI();
   scheduleRefresh(state, () => state.refresh(), 60);
