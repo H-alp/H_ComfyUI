@@ -41,7 +41,7 @@ def parse_points(raw):
     """打点 JSON -> {image_index(int): {"src":[[x,y]..], "dst":[[x,y]..]}}。
 
     src = 待对齐图上的点，dst = 参考图上的同名点。永不抛异常：None / 脏
-    JSON / 非 dict / 点数不足的条目一律丢弃。None 兜底是 1.59 铁律。
+    JSON / 非 dict / 点数不足的条目一律丢弃。
     """
     data = raw
     if isinstance(raw, (bytes, bytearray)):

@@ -61,7 +61,6 @@ function allGraphLinks() {
   return Array.isArray(raw) ? raw : Object.values(raw);
 }
 
-// 新版前端把 output.links 标为 deprecated，连接存于 graph.links；
 // 同时兼容经典画布的 slot.link / slot.links 与 isOutputConnected。
 function getLinksAt(node, isInput, slotIndex) {
   const slot = isInput ? node.inputs?.[slotIndex] : node.outputs?.[slotIndex];
@@ -69,7 +68,6 @@ function getLinksAt(node, isInput, slotIndex) {
   const add = (link) => {
     if (link && link.id != null) found.set(link.id, link);
   };
-  // 输入槽自带 link/links 视图时以其为准（避免已断开的残留 graph link 被误认）
   const inputOwnView = isInput && slot && ("link" in slot || "links" in slot);
   if (slot?.links?.length) {
     for (const id of slot.links) add(app.graph?.links?.[id]);
@@ -141,7 +139,6 @@ app.registerExtension({
 
     // 后端为满足核心静态校验声明了 16 路 RETURN_TYPES；画布默认只显示 1 路，
     // 其余按连线动态增删，避免新建节点时闪出一排空输出口。
-    // 1.62 注册流程会从 V1 的 output 数组重建 V2 outputs 并据此算初始高度，
     // 因此必须裁 V1 字段，否则新节点会按 16 路撑高、下方留大片空白。
     if (Array.isArray(nodeData.output) && nodeData.output.length > 1) {
       nodeData.output = nodeData.output.slice(0, 1);
@@ -181,7 +178,6 @@ app.registerExtension({
       while (this.outputs.length > target) this.removeOutput(this.outputs.length - 1);
       while (this.outputs.length < target) this.addOutput(slotName(this.outputs.length), "*");
 
-      // 2) 每路独立检测类型；先复位自身槽类型，避免断线后沿用上一次的残留类型。
       //    只改 type / label，name 必须保留 any / any_2 ...；
       //    block / block_mode 的 widget 输入绝不触碰。
       const routes = routeInputs(this);

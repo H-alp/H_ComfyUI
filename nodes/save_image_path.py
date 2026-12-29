@@ -31,7 +31,6 @@ CAT_IMAGE = "⚙️ HXD/🖼️ Image"
 # 真正需要剥离的「扩展名」只认已知图片格式。
 # 很多下载站的图片名里带数字后缀（如 pexels-arthouse-studio-8225847.0328.jpg，
 # LoadImagePath 的 filename 输出为 pexels-arthouse-studio-8225847.0328），
-# 直接 os.path.splitext() 会把 .0328 误当扩展名删掉。
 _KNOWN_IMAGE_EXTS = frozenset({
     ".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".webp", ".bmp", ".dib",
     ".gif", ".tif", ".tiff", ".exr", ".hdr", ".avif", ".ppm", ".pgm",
@@ -52,6 +51,48 @@ def _move_file(src, dst):
         os.replace(src, dst)
     except OSError:
         shutil.move(src, dst)
+
+
+def _compose_alpha(images, alpha):
+    """把可选 MASK 拼成 RGBA 第 4 通道；未接 alpha 时原样返回。
+
+    MASK 语义为白=不透明、黑=透明（与 H_AlphaMerge / H_Premult 一致）。
+    图像已带 alpha 时以传入的 MASK 覆盖第 4 通道；单通道先扩成 RGB。
+    batch 不足按末帧补齐、多出截断；尺寸不一致时双线性缩放到图像尺寸。
+    """
+    if alpha is None or not isinstance(alpha, torch.Tensor) or alpha.numel() == 0:
+        return images
+    if images.ndim == 2:
+        images = images.unsqueeze(-1)
+    if images.ndim != 4:
+        return images
+    a = alpha
+    if a.ndim >= 4:
+        a = a[..., 3] if a.shape[-1] >= 4 else a[..., 0]
+    if a.ndim == 2:
+        a = a.unsqueeze(0)
+    if a.ndim != 3:
+        return images
+    b, h, w, c = images.shape
+    if a.shape[0] == 1 and b > 1:
+        a = a.expand(b, -1, -1)
+    elif a.shape[0] > b:
+        a = a[:b]
+    elif a.shape[0] != b:
+        a = torch.cat((a, a[-1:].expand(b - a.shape[0], -1, -1)), dim=0)
+    if a.shape[1:3] != (h, w):
+        a = torch.nn.functional.interpolate(
+            a.unsqueeze(1).to(dtype=torch.float32), size=(h, w),
+            mode="bilinear", align_corners=False,
+        ).squeeze(1)
+    a = a.to(device=images.device, dtype=images.dtype).clamp(0.0, 1.0)
+    if c == 4:
+        return torch.cat((images[..., :3], a.unsqueeze(-1)), dim=-1)
+    if c == 1:
+        images = images.expand(-1, -1, 3)
+    elif c != 3:
+        return images
+    return torch.cat((images, a.unsqueeze(-1)), dim=-1)
 
 
 def _encode_jpeg(image, quality=90):
@@ -271,7 +312,6 @@ class SaveImagePath(IO.ComfyNode):
     @classmethod
     def define_schema(cls):
         # 直接复用官方高级节点的 schema，仅替换路径控件与节点元信息，
-        # 这样 format 的 PNG/EXR/AVIF 全部子参数都跟官方 1.59 保持一致。
         schema = _official.SaveImageAdvanced.define_schema()
         # 官方 format 只有 png/exr/avif。这里追加 jpg / webp（本节点自写 PIL 编码）：
         # define_schema() 每次返回全新 schema/options 列表，append 不会污染官方节点。
@@ -334,6 +374,9 @@ class SaveImagePath(IO.ComfyNode):
             "prompt_text 是可选的提示词入口（可连线接入上游提示词节点，也可直接填）："
             "非空时作为 hxd_prompt 字段写入图像元数据（PNG tEXt / EXR attribute / AVIF metadata；"
             "JPG/WebP 不写），与官方 prompt/workflow 元数据并存；留空则不写该字段。"
+            "alpha 是可选透明通道入口（MASK）：接入后拼成 RGBA 第 4 通道再编码，"
+            "白=不透明、黑=透明；PNG 用 channels=auto 或 RGBA (4 channels)、WebP、EXR 均保留 alpha，"
+            "JPG 自动去 alpha，AVIF 编码器不支持 alpha 会明确报错；不接则按原图通道保存。"
         )
         schema.search_aliases = ["save", "save image", "export image", "output image", "write image", "path"]
         for index, inp in enumerate(schema.inputs):
@@ -374,14 +417,25 @@ class SaveImagePath(IO.ComfyNode):
                     "与官方 prompt/workflow 元数据并存；留空不写。"
                     "需关闭元数据注入时由 ComfyUI 的 --disable-metadata 统一控制",
         ))
+        # 透明通道入口：追加在末尾 → 旧工作流按名注入、用默认值，不错位。
+        schema.inputs.append(IO.Mask.Input(
+            "alpha",
+            optional=True,
+            tooltip="可选透明通道（MASK）：白=不透明、黑=透明；接入后拼成 RGBA 第 4 通道，"
+                    "PNG（channels=auto 或 RGBA）/ WebP / EXR 保留 alpha，JPG 自动去 alpha，"
+                    "AVIF 不支持 alpha；不接则按原图通道保存",
+        ))
         return schema
 
     @classmethod
     def execute(cls, images, path, format, filename_prefix="", file_name=None,
-                prompt_text=None) -> IO.NodeOutput:
+                prompt_text=None, alpha=None) -> IO.NodeOutput:
         if images is None or getattr(images, "shape", None) is None or images.shape[0] == 0:
             raise ValueError("Save Image (path)：没有可保存的图像。")
         file_format = format["format"]
+        if alpha is not None and file_format == "avif":
+            raise ValueError("Save Image (path)：AVIF 编码器不支持 alpha 通道，请改用 PNG / WebP / EXR，或断开 alpha。")
+        images = _compose_alpha(images, alpha)
         # JPG 子参数只有 quality，没有 bit_depth / input_color_space，用 .get 兜底。
         bit_depth = format.get("bit_depth", "8-bit")
         colorspace = format.get("input_color_space", "sRGB")

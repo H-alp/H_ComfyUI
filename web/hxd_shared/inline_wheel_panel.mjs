@@ -3,9 +3,6 @@
 // 参考 H_ColorCorrect v15 的收纳/锁高做法，供 H_Grade / H_Glow 等复用。
 //
 // 结构：实时刷新 ○ / 状态栏 / [参数 高级▸ → 主参数 → 色轮] × N / 其余参数 / 隐藏分通道。
-// 铁律①：色轮 DOMWidget 折叠时 getMinHeight/computeSize 必须返回 0，且 DOM 要 display:none，
-//         否则新版 litegraph 仍按 150px 占位，节点底部出现大块空白。
-// 铁律②：可见参数/按钮行不覆盖 computeSize，完全沿用官方默认行距（24px + 4px gap = 28px），
 //         否则参数会全挤在一起。NATIVE_ROW_H 只用于节点高度估算，不参与行距控制。
 
 import { createColorWheel } from "./color_wheel.mjs";
@@ -99,7 +96,6 @@ export function attachInlineWheels(node, {
     widget = node.addDOMWidget(name, name, wheel.root, {
       serialize: false,
       surfaces: { canvas: "shown", vueNode: "shown", panel: "never" },
-      // 折叠必须给 0：新版 DOMWidget 占位读 getMinHeight，固定 150 会留下空白。
       getMinHeight: () => (widget && widget.hidden ? 0 : wheelHeight),
       getMaxHeight: () => (widget && widget.hidden ? 0 : wheelHeight + 40),
     });
@@ -177,7 +173,6 @@ export function attachInlineWheels(node, {
   const syncAll = () => { for (const it of wheels) it.wheel.sync?.(); };
 
   // computeSize + arrange/onDraw 双保险：litegraph 每帧 _arrangeWidgets 只撑高不缩小，
-  // 只改 setSize 无法把旧工作流残留的虚高压回去。
   node.computeSize = () => [Math.max(1, Number(node.size?.[0]) || 210), getHeight()];
   const origSetSize = node.setSize?.bind(node);
   if (origSetSize) {

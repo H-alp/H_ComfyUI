@@ -6,18 +6,15 @@ Copyright (C) kijai / ComfyUI-KJNodes contributors。许可证全文见
 licenses/ComfyUI-KJNodes-LICENSE.txt。
 
 相对源实现的改动：
-  1. V3 io.ComfyNode + DynamicCombo -> V1 schema（本插件统一 V1 映射；
-     V3 entrypoint 在已有 V1 mapping 时会被 ComfyUI 忽略）；
-  2. 注册名 ImageSharpenKJ -> ImageSharpenHXD（源插件仍在加载，避免
-     NODE_CLASS_MAPPINGS 键冲突）；
-  3. 菜单 KJNodes/image -> ⚙️ HXD/✨ Filter（与 Blur/Glow/Defocus/ZDefocus 同组），显示名加 (HXD)；
-  4. V3 DynamicCombo 的方法级动态输入在 V1 无等价物，改为 combo + 三个
-     平铺参数（rcas 只用 strength，radius/threshold 仅 adaptive_usm 使用）；
-  5. V3 MatchType(img_or_mask) -> V1 AnyType("*")，保留源实现「IMAGE/MASK
-     双类型、输出跟随输入」的语义（MASK 内部 BHW <-> BHWC 补维/去维）。
+  1. V3 io.ComfyNode + DynamicCombo -> V1 schema（本插件统一 V1 映射）；
+  2. 注册名 ImageSharpenKJ -> ImageSharpenHXD（避免键冲突）；
+  3. 菜单 KJNodes/image -> ⚙️ HXD/✨ Filter，显示名加 (HXD)；
+  4. 方法参数平铺为 combo + 三个参数（rcas 只用 strength，radius/threshold
+     仅 adaptive_usm 使用）；
+  5. MatchType(img_or_mask) -> AnyType("*")，保留 IMAGE/MASK 双类型语义
+     （MASK 内部 BHW <-> BHWC 补维/去维）。
 
-仅移植 rcas 与 adaptive_usm 两种日常方法；源节点的 high_pass / deconvolution
-未纳入，算法 helper（_gaussian_blur / _gaussian_kernel_1d）已就位，可按需再加。
+仅含 rcas 与 adaptive_usm 两种方法。
 
 依赖：torch + comfy.model_management（ComfyUI 核心自带），无 cv2/kornia。
 """

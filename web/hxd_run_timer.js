@@ -9,9 +9,6 @@
 //   · 拖宽节点 → 时钟等比放大，高度跟随
 //
 // 独立化改造（相对原版）：
-//   · 提示音用 Web Audio 合成，不再依赖 /pixaroma/api/sounds 与 assets/sounds
-//   · 颜色/字体选择用原生控件，不再依赖 color_picker/font_picker 等共享模块
-//   · 历史面板内联实现，不再依赖 history.mjs / shared/index.mjs
 //   · Vue Nodes 模式的 DOM 时钟不移植（本项目工作于经典 canvas 渲染器）
 
 import { app } from "../../scripts/app.js";
@@ -47,7 +44,6 @@ const HXD_RT_NO_BTN = typeof location !== "undefined" &&
 
 /* 底部显存按钮：调用 ComfyUI 核心 /free，两个 flag 各自独立生效 */
 function hxdToast(text) {
-  // 1.59 的 toast.add 接收对象，直接传字符串会弹出空白条。
   let severity = "info";
   if (text.startsWith("✓")) severity = "success";
   else if (text.startsWith("✗")) severity = "error";
@@ -353,8 +349,6 @@ function paintClock(node, ctx) {
     }
   });
   ctx.restore();
-  // 诊断角标（仅调试用，确认新 JS 与 queuePrompt 钩子是否生效）：
-  // 右上角小方块＝钩子已装；绿色＝本表计时中，橙色＝已装但空闲，红色＝钩子未装（JS 还是旧版）。
   const hooked = _queueHooked;
   ctx.save();
   ctx.fillStyle = hooked ? (_runLive ? "#3ec371" : "#d99a2b") : "#d04545";
@@ -437,7 +431,6 @@ function activeWorkflowName() {
   catch (_e) { return ""; }
 }
 function refreshClock(node) {
-  // 经典渲染器：1.59 画布空闲时不再逐帧重绘，只标脏节点不足以触发
   // onDrawForeground，必须同时标脏整张图。
   if (node.setDirtyCanvas) node.setDirtyCanvas(true, true);
   try {
@@ -448,7 +441,6 @@ function refreshClock(node) {
   // 时把 widget.callback 包装成 triggerDraw→draw（见 WidgetLegacy-C_X8...js），
   // 必须显式调用 triggerDraw 才会重绘；其 draw 内部从 _rtStart 现算时间，
   // 所以每 100ms 触发一次即可得到实时跳动的数字。这就是“关掉 Node2.0 就动”
-  // 的根因：经典模式靠 onDrawForeground，Vue 模式只能靠 triggerDraw。
   const w = node._hxdRtClockWidget;
   if (w && typeof w.triggerDraw === "function") {
     try { w.triggerDraw(); } catch (_e) {}
@@ -464,7 +456,6 @@ function warnOnce(node, where, e) {
   console.warn("[HXD Run Timer] " + where + " failed:", (e && e.message) || e);
 }
 function onScreen(node) {
-  // 1.59 前端的 app.canvas.visible_nodes 在虚拟化/Vue 渲染下经常不包含
   // 实际上已绘制的节点，用它做过滤会让数字刷新被永久跳过（状态点变绿但
   // 数字卡住）。refreshClock 只是 setDirtyCanvas，开销极小，无需可见性过滤。
   return true;
@@ -474,7 +465,6 @@ function forgetLiveMarks(node) {
   node._rtAskedSig = null; node._rtAskedAt = 0;
 }
 // AusBoss 式主动 tick：setInterval 每 100ms 更新 _rtDisplayMs 并请求重绘。
-// 不依赖 rAF / canvas 可见性 / widget draw 的调用节奏——此前 rAF 自驱在 1.59
 // 被前端节流，状态点变绿但数字冻结；setInterval 是验证过可靠的路径。
 function tick() {
   _tickCount++;
@@ -533,7 +523,6 @@ function adoptLiveRun(node) {
 function startAll(reason) {
   // reason "queue" 来自本地 api.queuePrompt 钩子：所有运行路径都经过它，
   // 不依赖 WebSocket 是否把 execution_start 送到本 client，因此强制开新表，
-  // 即使上一次的 _runLive/_rtRunning 因异常残留也要重置。
   // 其余 reason 是 WebSocket 兜底事件（execution_start/status/executing），
   // 只在上次运行已结束（_runLive=false）时补起表，避免同一次运行的多个
   // 事件反复归零。注意不能用“有节点 _rtRunning”做去重：一旦某次运行
@@ -630,7 +619,6 @@ function installRunListeners() {
 function installQueueHook() {
   if (api._hxdRtQueueHooked) return;
   let hooked = false;
-  // 1.59 前端所有运行入口（Queue Prompt / Queue Front / 自动队列）都调用
   // app.queuePrompt；它内部再调 api.queuePrompt。两层都钩，确保任意路径起表。
   if (app && typeof app.queuePrompt === "function") {
     const origApp = app.queuePrompt;
@@ -941,7 +929,6 @@ function hxdDrawButtons(ctx, node, w, top) {
   ctx.moveTo(8, top + 1.5);
   ctx.lineTo(w - 8, top + 1.5);
   ctx.stroke();
-  // 兜底清理（定时器也会清，避免极端情况下残留）
   if (click && now >= click.until) node._hxdRtClick = null;
 }
 
@@ -1067,7 +1054,6 @@ function addClockWidget(node) {
   node._hxdRtClockWidget = widget;
 }
 
-// 经典渲染器：把节点底色改成深色屏幕 + 无阴影，让节点本体就是时钟屏
 function installBodyHook() {
   if (typeof window === "undefined" || window._hxdRtBodyWrapped) return;
   const proto = window.LGraphCanvas && window.LGraphCanvas.prototype;
@@ -1140,9 +1126,7 @@ function installHoverGuard() {
   window.addEventListener("blur", clearAll);
 }
 
-// 画布空白处右键菜单：清除显存。ComfyUI 1.62 前端里扩展的 getCanvasMenuItems 结果
 // 被 litegraph 追加到菜单末尾（源码：return [...options, ...extra, ...canvasMenuItems]），
-// 钩子无法置顶。故改为包装原型 getCanvasMenuOptions，在返回数组头部插入本项。
 // 用 defineProperty 的 data property 覆盖（而非直接赋值），避免触发 legacyMenuCompat
 // 对 monkey-patch 的 [DEPRECATED] 告警；configurable+writable 保留后续扩展可覆盖的能力。
 function installVramMenuTop() {

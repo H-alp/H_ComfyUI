@@ -38,7 +38,6 @@ _MAX_CONTENT = 3600  # p99 正文约 3200 字符，截断上限避免灌爆 Qwen
 _MAX_CANDIDATES = 10  # 候选条数上限：超过十个前端难浏览，风格去重也会稀释差异
 _ANCHOR_MODES = ("仅摄影风格", "保留场景服装道具")
 # 第二模式按字段名归类（token 精确匹配，避免 dress 命中 address 这类误判）。
-# 主体整类丢弃——这是历史坑：主体/身份/外貌会让 Qwen 覆盖用户自己的主题。
 _ENTITY_SUBJECT_TOKENS = frozenset({
     "subject", "person", "people", "character", "protagonist", "model",
     "face", "hair", "eyes", "skin", "body", "expression", "pose",
@@ -80,7 +79,6 @@ _STYLE_PATTERNS = (
     (r"\b(?:film grain|color grading|bokeh|soft background blur)\b", "质感"),
 )
 
-# 免费翻译端点：实测直连与 socks 代理都可用、无需 key。
 # 失败一律降级返回原文，绝不把网络异常抛进执行队列。
 _TRANSLATE_ENDPOINT = "https://api.mymemory.translated.net/get"
 _TRANSLATE_TIMEOUT = 8
@@ -360,7 +358,6 @@ def _search(query: str, category_label: str, limit: int) -> tuple[dict, ...]:
     tail = [(score, item_id, item, ()) for score, item_id, item in scored[len(shortlist):]]
     ordered = boosted + tail
     # 同一条提示词会出现在不同类别文件里；按 id 与正文去重，候选位别浪费在重复项上。
-    # 还要按风格去重：实测同主题的三条候选有两条风格短语完全一样（close-up/35mm/
     # photorealistic/bokeh），用户根本没得挑。用 Jaccard 相似度贪心挑风格不同的，
     # 第二轮放宽阈值补位，避免窄类别凑不够 limit。
     seen_ids: set[int] = set()
@@ -597,7 +594,7 @@ def _clean_anchor(content: str, mode: str = "仅摄影风格") -> str:
     只对原工具有效的字段，直接接文本编码器会污染提示词。
 
     默认只取**摄影风格**（氛围/风格词/光线/镜头/取景），绝不输出模板里的
-    主体、场景、服装、配饰等具体实体——实测这些会劫持用户原话（历史坑）。
+    主体、场景、服装、配饰等具体实体，避免覆盖用户主题。
     `mode="保留场景服装道具"` 时额外输出场景/服装道具供 A/B 对比，主体仍丢。
     """
     raw = str(content or "")
@@ -652,7 +649,6 @@ def _clean_anchor(content: str, mode: str = "仅摄影风格") -> str:
 
     if len(lines) == 1:
         # scene+camera+vibe 这类扁平 schema 不走 generation_request 路径，
-        # 兜底从整段原文抓风格短语，别再输出空锚点。
         styles = _extract_style(prepared)
         if styles:
             _append_style_lines(lines, styles)
@@ -719,7 +715,6 @@ class PromptLibrarySearch:
             },
         }
 
-    # 第一个输出保持原来的插槽位置，但内容改为清洗后的风格锚点；
     # 原始 JSON 追加到末尾，老工作流连线不用动。
     RETURN_TYPES = ("STRING", "STRING", "INT", "STRING", "STRING", "STRING")
     RETURN_NAMES = ("模板正文", "候选摘要", "模板ID", "检索词", "原始模板", "主题要求")

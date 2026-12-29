@@ -107,7 +107,6 @@ class ImageDiffToMask:
         # 转换为numpy数组处理
         mask_np = np.array(mask).astype(np.uint8) * 255
 
-        # 过滤小区域（移动到填充漏洞之前）
         if min_area > 0:
             labeled = label(mask_np)
             regions = regionprops(labeled)

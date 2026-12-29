@@ -13,8 +13,8 @@
     "source": "union"                       # 兼容字段：固定 union（标注 mask ∪ 笔迹 mask）
   }
 
-铁律：
-  - paint 缺失 / 坏数据一律吞掉退回旧路径，绝不抛异常（抛了被 1.59 验证层吞成 NaN → 全图重跑）。
+约定：
+  - paint 缺失 / 坏数据一律吞掉退回旧路径，绝不抛异常（抛了被验证层吞成 NaN → 全图重跑）。
   - 一切输入（base64、blur、fillHoles）不可信，尺寸/值域全部门禁。
   - 模糊全链路统一走 _blur_float（float32 高斯，RGB 与 mask 同一实现）：
     RGB 在 premultiplied 空间模糊后除 alpha 还原真实色（避免透明区黑边）；
@@ -318,7 +318,6 @@ def apply_rgb_to_image(image_np, cfg, width, height):
     a_plane = np.clip(a_plane, 0.0, 1.0)
     a = a_plane[..., None]
     rgb = layer[..., :3]
-    # 补洞填进来的像素、低 alpha 羽化边缘，以及封闭区内部残留的笔迹线，原本 RGB
     # 未定义（透明黑）或经反除放大量化误差，直接合成会出现黑边/黑斑/内部线条。
     # 用未模糊笔迹的主色（众数桶，抗多色混合发灰）统一覆盖，保证补洞完全覆盖。
     if cfg.get("fill_holes") or cfg.get("blur", 0) > 0:
@@ -365,8 +364,8 @@ def build_final_mask(width, height, marks, paint=None, marks_blur=0.0, fill_hole
     - roto_stroke=False -> roto 只写填充区域，不画描边环与轮廓外扩。
     """
     height, width = int(height), int(width)
-    base_mask = np.asarray(build_mask(width, height, marks, roto_stroke=roto_stroke),
-                           dtype=np.float32) / 255.0
+    base_mask = np.asarray(build_mask(width, height, marks, roto_stroke=roto_stroke,
+                                      as_float=True), dtype=np.float32)
     marks_blur = max(0.0, min(64.0, _num(marks_blur, 0.0)))
     if marks_blur > 0 and base_mask.any():
         base_mask = _blur_channel(base_mask, marks_blur)

@@ -122,8 +122,7 @@ app.registerExtension({
         const OrigCM = LiteGraph.ContextMenu;
 
         // 全局只替换一次 ContextMenu：读 canvas 上由 showConnectionMenu wrapper 放入的 optPass。
-        // KJNodes 用同样的拦截手法，它临时替换 ContextMenu 时会把本 wrapper 当作 OrigCM，
-        // 两套注入因此可链式共存，不会互相覆盖。
+        // 保存 OrigCM 供链式转发，与其他替换 ContextMenu 的扩展共存。
         LiteGraph.ContextMenu = function (options, menuOpts) {
             const pending = app.canvas.__hxdConnectionHint;
             if (!pending || !Array.isArray(options) || !menuOpts) return new OrigCM(options, menuOpts);

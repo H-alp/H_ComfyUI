@@ -1,6 +1,6 @@
 """Pixaroma 节点共用的缩放引擎。
 
-是 Load Image Pixaroma 与 Image Resize Pixaroma 缩放算法的唯一真源。作用于 PIL 图像和普通状态字典，与框架无关。JS 镜像在 js/shared/resize_panel.mjs（previewResize）——两处必须同步改动。"""
+作用于 PIL 图像与普通状态字典，与框架无关；前端镜像见 previewResize。"""
 
 import json
 import math

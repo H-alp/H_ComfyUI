@@ -4,7 +4,6 @@
 // 才显示 radius/threshold。本插件统一 V1 schema，无 DynamicCombo 等价物，
 // 故在此用前端把两个参数 widget 的 hidden 按 method 值切换。
 //
-// 依据（ComfyUI 1.59 前端源码，非猜测）：
 //   - BaseWidget.hidden 是官方 getter/setter，写入 _visibility.suppression.byExtension；
 //   - drawWidgets/arrange 经 isWidgetRowVisible/occupiesCanvasRow 读取它：hidden 的
 //     widget 不绘制、不占行，_arrangeWidgets 用 getLayoutWidgets() 自动重排剩余 widget

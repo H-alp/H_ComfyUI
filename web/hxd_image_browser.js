@@ -358,12 +358,10 @@ function openBrowser(node) {
 }
 
 function toast(text) {
-  // 1.59 的 toast.add 接收对象，直接传字符串会弹出空白条。
   try { app.extensionManager?.toast?.add?.({ severity: "info", summary: text, life: 3000 }); } catch (_) {}
   console.log("[HXD]", text);
 }
 
-// 新前端 1.59+ BaseWidget.setValue(value, { e, node, canvas }) 内部会读
 // canvas.graph_mouse；只传 { node } 会抛 "Cannot read properties of undefined
 // (reading 'graph_mouse')"。setValue 内部已调用 callback，勿重复调用。
 function setWidgetValue(widget, node, value) {
@@ -434,7 +432,7 @@ const CSS = `
 .hxd-item.hxd-selected .hxd-name{color:var(--primary,#0b8ce9);font-weight:600;}
 /* SaveImagePath 的 path 输入框右端：纯图标按钮。不占独立 widget 行。 */
 [data-widget-name="path"]{position:relative;}
-/* 给右端图标留白：1.59 Vue 行 input 文字也铺满整行，不加 padding 会被压住。 */
+/* 给右端图标留白 */
 [data-widget-name="path"] input{padding-right:32px;}
 .hxd-path-folder-icon{position:absolute;right:5px;top:50%;transform:translateY(-50%);z-index:6;
   box-sizing:border-box;width:22px;height:20px;padding:0;border:1px solid var(--primary,#0b8ce9);
@@ -481,10 +479,10 @@ function injectCSS() {
 // FORMAT_PATH_SYNC BEGIN
 // 纯函数：只认路径最后一段的已知扩展名；目录路径、数字后缀（.0328）都不算格式。
 const HXD_FORMAT_BY_EXT = Object.freeze({
-  png: "png", jpg: "jpg", jpeg: "jpg", exr: "exr", avif: "avif",
+  png: "png", jpg: "jpg", jpeg: "jpg", webp: "webp", exr: "exr", avif: "avif",
 });
 const HXD_EXT_BY_FORMAT = Object.freeze({
-  png: ".png", jpg: ".jpg", exr: ".exr", avif: ".avif",
+  png: ".png", jpg: ".jpg", webp: ".webp", exr: ".exr", avif: ".avif",
 });
 function hxdPathExt(path) {
   const s = String(path ?? "");
@@ -606,7 +604,6 @@ async function openPathFolder(node) {
 }
 
 // SaveImagePath 的文件夹图标画在 path 那一行的右端（LiteGraph NODE_WIDGET_HEIGHT=20）。
-// 早先做成独立 widget，结果按钮被排到节点底部、还带一行文字；这里改为
 // 在原 path 控件绘制完成后叠加一个小图标，不新增任何 widget 行。
 const FOLDER_ICON_W = 22;
 const FOLDER_ICON_H = 20;
@@ -660,7 +657,6 @@ function attachPathFolderIcon(node) {
     return result;
   };
 
-  // 1.59 的 processWidgetClick 先查 POJO 上的 onPointerDown；命中就消费掉，
   // 否则会落到 TextWidget.onClick 弹出输入框。鼠标坐标是画布全局坐标。
   pathWidget.onPointerDown = (pointer, target) => {
     const n = target || node;
@@ -746,7 +742,6 @@ function addBrowseButton(node) {
     name: "hxd_browse_button",
     type: "hxd_browse_button",
     // value 必须留空：新前端 V3 节点的自定义 widget 值会串进相邻 STRING 控件，
-    // 曾导致 filename_prefix 显示为「💾 浏览保存位置…」。文字只由 draw 用常量画。
     value: "",
     options: { serialize: false }, // 不进工作流参数，后端 INPUT_TYPES 无此字段
     draw(ctx, wnode, width, y, height) {
@@ -869,9 +864,7 @@ function addPreviewWidget(node) {
       return result;
     };
   }
-  // ComfyUI 1.59 新前端：文本控件改值统一走 node.onWidgetChanged(name, value)，
   // 与 node.widgets[i].callback 并非同一个实例（后者 hook 不到），这是"改路径
-  // 要动一下节点才显示"的根因。这里挂实例方法，手动改 path 文本框立即加载。
   const origWidgetChanged = node.onWidgetChanged;
   node.onWidgetChanged = function (name, value) {
     if (name === "path") loadPreview(String(value ?? ""));
@@ -908,7 +901,6 @@ function addPreviewWidget(node) {
   });
   node._hxdPreviewWidget = widget;
   // 创建时读一次已恢复的 widget 值：工作流恢复 / 直接改 value 不走 callback 时，
-  // 靠这里 + onWidgetChanged 兜底加载（原来靠 draw 兜底，DOMWidget 无 draw）。
   const pathWInit = node.widgets?.find((w) => w.name === "path");
   if (pathWInit) loadPreview(String(pathWInit.value ?? ""));
   // 创建时 nodeCreated 早于 configure：此刻读到的还是默认空 path。configure

@@ -2,12 +2,11 @@
 
 设计：
   * 缓存按节点 id 挂钩，文件名固定 hxd_panel_src_<nodeid>.png，重渲染直接覆盖。
-    绝不每次执行/预览都写一张 ComfyUI_temp_*.png（曾一次会话堆积几十张）。
-  * 节点只管自己的事：run(image) 执行时本来就已经拿到上游图，顺手存一份即可；
-    画板前端只被动接收本节点的 executed 输出，绝不自己 POST /prompt 去重跑上游链。
-    真要刷新上游，由用户自己按「运行工作流」触发。
-  * unique_id 由 ComfyUI 作为 hidden 输入自动注入（execution.py Hidden.unique_id）；
-    验证阶段可能为 None，此时退化为不存图，绝不抛异常（1.59 铁律）。
+     绝不每次执行/预览都写一张 ComfyUI_temp_*.png。
+   * run(image) 执行时已拿到上游图，顺手存一份；画板前端只被动接收本节点的
+     executed 输出，不 POST /prompt 重跑上游链。
+   * unique_id 由 ComfyUI 作为 hidden 输入自动注入（execution.py Hidden.unique_id）；
+     验证阶段可能为 None，此时退化为不存图，绝不抛异常。
 """
 import os
 import re
@@ -50,7 +49,7 @@ def save_panel_frames(images, node_id, max_frames=64):
     直接拼 /view URL，无需后端逐帧回传。接受两种来源：
       * list of tensor（INPUT_IS_LIST 汇聚的图像组，各帧可不同尺寸）；
       * 单个 4D batch tensor（同尺寸整叠）。
-    best-effort，失败的帧返回 None 占位，绝不抛异常（1.59 铁律）。
+    best-effort，失败的帧返回 None 占位，绝不抛异常。
     上限 max_frames 防一次会话堆积过多文件。
     """
     if folder_paths is None or node_id is None:
@@ -134,7 +133,7 @@ def panel_ui(image, node_id, result, out_image=None, extra=None):
     - 若给 out_image，额外存一份输出图（hxd_panel_out_<id>.png），供下游画板读取；
       二者都是固定名覆盖、不堆积。失败则原样返回 result，零回归。
     - extra：附加 ui 字段（dict），例如布局框的 incoming 框。即使没有源图 ref 也会回传，
-      供无背景图节点随 executed 传递结构化数据。extra 为空时行为与旧版完全一致。
+      供无背景图节点随 executed 传递结构化数据。
     """
     ref = save_panel_source(image, node_id)
     if out_image is not None and node_id is not None:

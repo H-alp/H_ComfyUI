@@ -27,11 +27,9 @@ function systemAccent() {
   } catch (_) { return "#0b8ce9"; }
 }
 function toast(text) {
-  // 1.59 的 toast.add 接收对象，直接传字符串会弹出空白条。
   try { app.extensionManager?.toast?.add?.({ severity: "info", summary: text, life: 3000 }); } catch (_) {}
   console.log("[HXD Outpaint]", text);
 }
-// 1.59+ setValue 内部读 canvas.graph_mouse，必须带 canvas（既有约定）。
 function setWidgetValue(widget, node, value) {
   if (typeof widget.setValue === "function") {
     const canvas = app.canvas || undefined;

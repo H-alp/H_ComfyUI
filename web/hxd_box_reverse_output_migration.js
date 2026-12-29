@@ -1,4 +1,3 @@
-// HXD 节点顺序迁移：
 // 1) H_Box Reverse Prompt (Qwen-VL) 输出口重排：旧工作流按整数 origin_slot 保存连线，
 //    输出口顺序调整为 json / moss_json / flux3_json / ideogram_json / raw_output /
 //    summary / caption / width / height 后，加载前按出口名把旧连线重映射到新下标。

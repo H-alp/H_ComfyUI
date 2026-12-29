@@ -23,7 +23,6 @@ function findWidget(node, name) {
   return node?.widgets?.find((w) => w.name === name);
 }
 
-// 1.59+ setValue(value, { node, canvas })：内部已调 callback，勿重复调用。
 function setWidgetValue(widget, node, value) {
   if (typeof widget.setValue === "function") {
     const canvas = app.canvas || undefined;

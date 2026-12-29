@@ -1,4 +1,3 @@
-// HXD Profiler Badge —— 每个节点右下角显示本次执行耗时
 //
 // 后端 hxd_profiler.py 用 perf_counter 计时，发 WS 事件
 //   hxd.profiler.executed { node: "<display_node>", execution_time: <ms>, cached?: true }
@@ -330,7 +329,6 @@ app.registerExtension({
       refreshAll();
     });
 
-    // 整图结束：清掉残留的实时态并统一刷一次终值。
     for (const ev of ["execution_success", "execution_error", "execution_interrupted"]) {
       api.addEventListener(ev, () => {
         activeId = null;

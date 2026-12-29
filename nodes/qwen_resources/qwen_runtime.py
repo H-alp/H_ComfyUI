@@ -734,9 +734,8 @@ def _partial_block_match(seg: list[str], block: list[str]) -> bool:
 def _collapse_label_loops(text: str, min_period: int = 3) -> str:
     """折叠逗号分隔标签里的连续重复段（保留一段），消除退化输出的水字。
 
-    只处理 >=3 个标签组成的块；重复块允许最后一次被 max_tokens 截断成前缀片段，
-    因为这正是本次报错的形态（完整复读若干次 + 末尾半截）。块后若还有非重复内容
-    则不折叠，避免误伤正常提示词里偶然出现的两处相同短语。
+    只处理 >=3 个标签组成的块；重复块允许最后一次被 max_tokens 截断成前缀片段。
+    块后若还有非重复内容则不折叠，避免误伤正常提示词里偶然相同的短语。
     """
     parts = [p.strip() for p in re.split(r",\s*", text) if p.strip()]
     if len(parts) < min_period * 2:

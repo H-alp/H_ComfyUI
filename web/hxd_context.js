@@ -4,7 +4,6 @@
 // MIT License · Copyright (c) 2023 Regis Gaughan, III (rgthree)
 // 本文件为 rgthree-comfy 的衍生作品，保留原 MIT 许可声明（源插件根目录 LICENSE）。
 //
-// HXD 改动（相对原作）：
 //   - 不继承 RgthreeBaseServerNode，不覆写 LiteGraph.registerNodeType；
 //     只在 nodeType.prototype 上挂 connectByType / connectByTypeOutput。
 //   - 只移植基础 Context 的自动连线与左右布局；不移植 Context Big/Switch/Merge。

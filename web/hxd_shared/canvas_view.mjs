@@ -1,13 +1,11 @@
 // HXD 画布视图手势共用内核 —— H_Painter / InpaintCrop 两份画布共用。
 // 平移起始判定、平移累加、视图缩放与居中计算、滚轮锚点缩放只在此处维护：
-// 两份画布的 pointerdown / pointermove / pointerup / wheel 一律调用这里，
-// 禁止各自再写一套（否则「平移优先于工具手势」这类顺序规则会各自漂移）。
+// 两份画布的 pointerdown / pointermove / pointerup / wheel 一律调用这里。
 
 export const VIEW_ZOOM_STEP = 1.12;
 
 /**
  * 平移起始判定：中键恒平移；左键（或其它键）是否平移由调用方按自身工具语义传入。
- * 调用方必须在工具分支之前调用并 return，保证平移永远最优先。
  */
 export function isPanStart(e, { space = false, alt = false, ctrl = false } = {}) {
   if (e.button === 1) return true;

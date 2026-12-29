@@ -1,14 +1,11 @@
 // HXD 外补画板（可视化）—— 节点内嵌 canvas 画板。
 // 移植自 Goohaitools-comfyui 的 goohai_outpaint_visual.js（GPL-3.0，衍生作品，保留许可声明）。
 //
-// HXD 改动（相对原作）：
 //   - 命名空间：NODE_TYPE/W/CSS 类/扩展名/hidden widget 全部改 hxd_ 前缀
 //   - 裁掉 GH 图库依赖：GoohaiImageLibrary / LoadImageGoohai / /ghil/selection 全部去除
 //   - 图源：系统 LoadImage/LoadImageOutput + 我们的 LoadImagePath（自有 preview 路由）
 //     + 任意上游走按节点 id 的固定名缓存图；自动路径零渲染，手动「重新加载」才局部执行一次
 //   - 裁掉 GHCOLOR 自定义 widget：外补颜色改标准 STRING，画板工具栏加原生 color input 双向同步
-//   - 边界辅助线由青色 #4dd0e1 改为系统强调蓝（与项目对齐线一致）
-//   - import 路径改为 web/ 根目录的 ../../scripts/app.js
 //
 // This file is a derivative work of Goohaitools-comfyui (https://github.com/AILab),
 // licensed under the GNU General Public License v3.0. GPL-3.0 notice retained.

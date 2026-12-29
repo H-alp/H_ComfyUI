@@ -216,7 +216,7 @@ export function featherRampPolygons(curve, W, H, steps = 16, K = 12) {
   const radii = raw.map((p) => p[2]);
   const normals = outwardNormals(pts);
   const layers = [];
-  const kk = Math.max(2, Math.min(32, Math.floor(K)));
+  const kk = Math.max(2, Math.min(64, Math.floor(K)));
   for (let k = kk - 1; k >= 1; k--) {
     const s = k / kk;
     const poly = pts.map((p, i) => [

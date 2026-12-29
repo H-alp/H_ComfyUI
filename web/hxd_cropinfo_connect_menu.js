@@ -35,7 +35,6 @@ export function nodeTypeForLabel(label) {
 app.registerExtension({
   name: "HXD.CropInfoConnectMenu",
   setup() {
-    // 项目既有 Set/Get 注入也拦截了 showConnectionMenu；这里不覆盖它，
     // 而是再包一层，保持链式调用（orig 指向上一个插件的包装）。
     const origShowConnectionMenu = app.canvas.showConnectionMenu.bind(app.canvas);
     app.canvas.showConnectionMenu = function (optPass) {

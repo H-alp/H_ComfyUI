@@ -34,7 +34,6 @@ function systemAccent() {
   } catch (_) { return "#0b8ce9"; }
 }
 function toast(text) {
-  // 1.59 的 toast.add 接收对象，直接传字符串会弹出空白条。
   try { app.extensionManager?.toast?.add?.({ severity: "info", summary: text, life: 3000 }); } catch (_) {}
   console.log("[HXD Sketch]", text);
 }

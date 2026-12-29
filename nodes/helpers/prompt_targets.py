@@ -1,14 +1,9 @@
 # -*- coding: utf-8 -*-
-"""partial_execution_targets 类型兼容（ComfyUI 1.59 前端 / 后端不一致）。
+"""partial_execution_targets 类型兼容。
 
-前端 ``graphTraversalUtil.ts`` 的 ``serializeNodeId()`` 会把数字字符串节点 ID
-转成 ``number``；"Queue Selected Output Nodes"（运行所选节点）提交的
-``partial_execution_targets`` 因此是数字数组。后端 ``execution.py:1212`` 用
-``x in partial_execution_list`` 与 prompt 的字符串 key 比对，数字永远匹配不上，
-导致 ``outputs`` 为空 → ``prompt_no_outputs``（"工作流未包含任何输出节点"）。
-
-本模块提供纯函数，把目标 ID 统一规范化为字符串，由 on_prompt_handler 在
-``server.py:1200`` 提取 ``partial_execution_targets`` 之前调用。
+前端 "运行所选节点" 提交的数字 ID 数组与后端 prompt 的字符串 key 不匹配，
+会导致 ``outputs`` 为空 → ``prompt_no_outputs``。本模块把目标 ID 统一规范化
+为字符串，由 on_prompt_handler 在提取 ``partial_execution_targets`` 前调用。
 """
 from collections.abc import Iterable
 

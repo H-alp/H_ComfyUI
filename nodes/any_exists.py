@@ -141,7 +141,6 @@ class AnyExists:
         return "ANY"
 
     def check(self, Any=None, hxd_input_type="ANY", **kwargs):
-        # 前端会把插槽显示名改成“图像/遮罩”等中文名称；ComfyUI
         # 会用该名称作为执行参数名，因此这里兼容动态名称。
         if Any is None and kwargs:
             for key, value in kwargs.items():

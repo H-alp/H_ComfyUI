@@ -2,7 +2,6 @@
 // 移植自 Goohaitools-comfyui 的 goohai_display_any.js + goohai_dom_native_interaction.js
 // （GPL-3.0 衍生作品，保留许可声明；原仓库 LICENSE 见源插件根目录）。
 //
-// HXD 改动（相对原作）：
 //   - 命名空间：注册名 GoohaiDisplayAny -> DisplayAny（避免与原插件重复注册）
 //   - 全部 gh_ / gh- 前缀 -> hxd_ / hxd-（CSS id/类、widget 名、properties、ui key、私有属性）
 //   - import 路径 ../../scripts/app.js（web/ 根目录层级）
@@ -296,7 +295,6 @@ function writeCacheWidget(node, raw) {
     const widget = node.widgets?.find((item) => item.name === CACHE_WIDGET_NAME);
     if (!widget) return;
     const value = typeof raw === "string" ? raw : "";
-    // 直接赋值兼容老前端；setValue 同步 ComfyUI 1.59 的 store（prompt 与节点复制都读它）。
     widget.value = value;
     if (typeof widget.setValue === "function") {
         try { widget.setValue(value, { node, canvas: app.canvas }); } catch (_) {}
@@ -889,7 +887,6 @@ function syncPorts(node, visited = new Set()) {
     // 安全约束：removeOutput 会 disconnectOutput，若该口已有连线（用户已连到
     // Load Image (path)）则必须保留，绝不破坏既有连线；只有无连线时才移除。
     // 判据以「输入连线推断的 detected」为主：连线一变立即生效，不受上一次
-    // 执行的旧 payload 拖累（否则从图像改成文本后路径口会残留到下次执行）。
     // 只有连线无法判断（detected === "ANY"）时才用执行后的 payload 兜底。
     const wantsPathOutput = detected === "IMAGE" || detected === "MASK"
         || (detected === "ANY" && (
@@ -1157,7 +1154,6 @@ function lockDisplayTitle() {
 }
 
 // 新前端（Nodes 2.0）菜单搜索项读 nodeDef.display_name，翻译层在
-// beforeRegisterVueAppNodeDefs 里把它改成「显示任意值」。用同样的访问器钉死。
 function lockVueNodeDefs(nodeDefs) {
     for (const def of (nodeDefs || [])) {
         if (def?.name !== NODE_TYPE) continue;
@@ -1249,7 +1245,6 @@ app.registerExtension({
                 if (input.name === "hxd_input_type") {
                     this.removeInput(index);
                 } else if (input.name === CACHE_WIDGET_NAME) {
-                    // 旧工作流若把上游 STRING 误连到隐藏缓存口，迁移到 Any 口再移除该口。
                     const linkId = input.link;
                     const links = this.graph?.links;
                     const link = linkId == null ? null

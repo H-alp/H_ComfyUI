@@ -1,5 +1,4 @@
 // 调色节点通用「实时刷新」：参数写回后防抖局部重跑本链，默认关。
-// 铁律：绝不订阅 executed / execution_success 触发自身，避免执行→提交→再执行自激。
 // 复用 panel_source.mjs 的 runWorkflowOnce（只排队本链下游输出节点，非全局）。
 // 统一退出机制：执行下一条命令 / 保存工作流 / 重新打开工作流时，主动关闭所有节点的实时刷新。
 import { app } from "../../../scripts/app.js";
@@ -92,7 +91,6 @@ export function installLiveRefreshExitHooks() {
     wrapped.__hxdLiveExit = true;
     em.execute = wrapped;
   }
-  // ③ 旧版前端 app.saveWorkflow / saveWorkflowAs 兼容。
   for (const key of ["saveWorkflow", "saveWorkflowAs"]) {
     if (typeof app?.[key] === "function" && !app[key].__hxdLiveExit) {
       const orig = app[key];
@@ -168,7 +166,7 @@ export function attachLiveRefresh(node, {
 
   const runNow = () => {
     if (state.disposed) return false;
-    // 上一轮未跑完时不再丢弃新改动：记下 pending，本轮结束后自动按最新参数补跑一次。
+    // 忙时记下 pending，本轮结束后按最新参数补跑一次。
     if (state.runBusy) { state.pending = true; return true; }
     // 没有下游输出节点时只让 OUTPUT_NODE 自身运行；普通中间节点不要提交自身，
     // 否则后端直接拒为 prompt_no_outputs，精修一打开就刷出执行失败。
@@ -245,7 +243,6 @@ export function attachLiveRefresh(node, {
     button.serialize = false;
   }
 
-  // 统一置顶：按钮 + 状态栏永远排在参数曲线/画布之前，避免藏在节点底部。
   // 容器模式下按钮已挂进公共动作行，只剩状态栏置顶。
   if (Array.isArray(node?.widgets)) {
     node.widgets = liveRefreshOrder(node.widgets, container ? null : button, statusWidget);
@@ -264,7 +261,6 @@ export function attachLiveRefresh(node, {
   };
   const unregister = registerLiveRefreshController(node, turnOff);
 
-  // 恢复工作流后一律关闭：即便旧工作流 JSON 里残留 true 也不恢复。
   const refresh = () => { state.live = false; setLabel(false); };
   const dispose = () => {
     state.disposed = true;

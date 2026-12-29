@@ -853,7 +853,6 @@ class HBoxReversePromptFromQwenVL:
         if pil is None:
             pil = Image.new("RGB", (W, H), (245, 245, 245))
 
-        # 送模放大（v0.7.6）：只放大"送模型的像素"，不动 W/H（bbox 还原基准）。
         # 小字在小图上占 patch 太少、模型认不出；放大后逐字转录更准。
         # 只放不缩：最长边已 ≥ 目标则跳过；0=关闭。LANCZOS 保细节。
         # 归一化 bbox(0..1) 与尺寸无关，故放大不影响画框/遮蔽/输出坐标——与 width/height 零冲突。
@@ -915,7 +914,7 @@ class HBoxReversePromptFromQwenVL:
 
         # 两阶段 grounding：整图 caption 用未遮蔽的画框图生成（保住全景描述），
         # 逐框 items 用遮蔽图生成（框外涂灰，模型读不到框外文字，杜绝抄进框）。
-        # 关闭遮蔽则退回单阶段：一次调用整图直接反推（v0.7.2 行为）。
+        # 关闭遮蔽则退回单阶段：一次调用整图直接反推。
         raw_caption, raw = "", ""
         if mask_on:
             masked_base = _mask_outside_boxes(pil, parsed)          # 框外涂灰，框内像素不变
@@ -929,7 +928,7 @@ class HBoxReversePromptFromQwenVL:
         by_id, style_by_id = {}, {}      # 阶段2（遮蔽图）：text 框逐字转录专用
         full_by_id = {}                  # 阶段1（完整图）：object 框描述 / caption 专用
         qwen_caption = ""
-        # 两阶段分流（v0.7.5）：两张图各有强项，按框类型各取所需，不新增调用。
+        # 两阶段分流：两张图各有强项，按框类型各取所需，不新增调用。
         #   阶段1 完整图 → caption + object 框（模糊图易把物体误判成 "no text"）
         #   阶段2 遮蔽图 → text 框（放大后小字清晰、框外 YOUR LOGO 物理不可读）
         if mask_on and raw_caption:

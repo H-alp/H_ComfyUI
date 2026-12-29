@@ -110,7 +110,6 @@ function initNode(node) {
 
   let widget = null;
   let live = null;
-  // 实测未缩放高度：画布按 2:1 等比跟随节点宽度，中键缩放画布时不能按缩放后的 rect 压节点。
   const panelH = () => (widget?.hidden ? 0
     : Math.max(BASE_H, Math.ceil(root.offsetHeight || 0)));
   const targetH = () => BASE_H + panelH() + LIVE_EXTRA_H;

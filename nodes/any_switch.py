@@ -4,15 +4,15 @@
 MIT License · Copyright (c) 2023 Regis Gaughan, III (rgthree)
 本文件为 rgthree-comfy 的衍生作品，保留原 MIT 许可声明（源插件根目录 LICENSE）。
 
-HXD 改动（相对原作）：
-  - 注册名 Any Switch (rgthree) -> AnySwitch（源插件仍在加载，同名会重复注册）
+本版调整：
+  - 注册名 Any Switch (rgthree) -> AnySwitch（避免与源插件重名）
   - 显示名 -> 英文 "Any Switch"；菜单 -> ⚙️ HXD/🔀 Logic & Flow
-  - 内联原作的 AnyType / FlexibleOptionalInputType / is_context_empty，零外部依赖
+  - 内联 AnyType / FlexibleOptionalInputType / is_context_empty，零外部依赖
   - 新增 DESCRIPTION（选中节点后显示在右侧 Node Info 栏）
 """
-from .any_exists import AnyType, ANY  # 复用同项目已移植的 AnyType（等价 any_type）
+from .any_exists import AnyType, ANY
 
-# 与原作保持一致：FlexibleOptionalInputType(any_type) 返回 (any_type,)
+# FlexibleOptionalInputType(any_type) 返回 (any_type,)
 # ANY 的 __eq__/__ne__ 恒真，可与任意插槽类型匹配。
 
 

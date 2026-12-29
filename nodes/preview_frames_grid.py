@@ -56,7 +56,7 @@ def build_grid(frames, columns=4, thumb_size=256, gap=8, label_steps=True):
     draw = ImageDraw.Draw(canvas)
     try:
         font = ImageFont.load_default(size=max(12, min(cell_w, cell_h) // 9))
-    except TypeError:  # 老版 PIL 的 load_default 不接受 size
+    except TypeError:
         font = ImageFont.load_default()
 
     for i in range(n):

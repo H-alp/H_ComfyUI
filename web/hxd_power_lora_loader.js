@@ -3,7 +3,6 @@
 // 本文件只负责节点内嵌列表 UI + 按目录缩进折叠的 LoRA 选择器（弹窗）。
 // 不依赖 rgthree 的任何模块、不覆写 LiteGraph.registerNodeType。
 //
-// 1.59 前端约定（项目手册）：
 //   · DOM widget: root position:relative;flex:1 1 0;min-height:0 + inner absolute inset:0
 //   · computedDisabled getter 恒 false，否则每帧 disabled||connected 会关掉 pointer-events
 //   · surfaces:{canvas:'shown',vueNode:'shown',panel:'never'}
@@ -128,7 +127,6 @@ function clipWired(node) {
   return !!(slot && slot.link != null);
 }
 
-// 节点高度按栈内行数自适应：1.59 前端 DOMWidget 占位读 getMinHeight + computeLayoutSize，
 // 写死 160 会让只有 1 条 LoRA 时下方空出一大块。上限内精确贴合，超出后列表内部滚动。
 const STACK_BAR_H = 38;      // 顶部按钮栏 + 列表上下 padding
 const STACK_ROW_H = 38;      // 单行（含目录副行与行间距）；CLIP 强度仍在同一行内
@@ -461,7 +459,6 @@ function openPicker(node) {
         row.appendChild(hint);
       }
       row.addEventListener("click", () => {
-        // 选中即确认：点一个就写回栈并关闭，不再需要单独的确认按钮。
         const next = readRows(node);
         if (!next.some((r) => String(r.lora).replace(/\\/g, "/") === full)) {
           next.push({ lora: full, on: true, strength: 1, strengthTwo: 1 });

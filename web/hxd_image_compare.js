@@ -2,7 +2,6 @@
 //
 // 交互复刻自 ComfyUI 官方前端包 WidgetImageCompare.vue /
 // useImageCompareImages.ts（GPL-3.0 衍生作品，许可证见 licenses/ComfyUI-LICENSE.txt）。
-// 官方是 Vue 专用 widget + nodeOutputStore 取图；这里改为自绘 DOM widget：
 //   - 图源来自本节点 ui 回传的 hxd_compare.{a_images,b_images}（/view 引用）；
 //   - clip-path 叠加 + 鼠标位置驱动滑杆，行为与官方一致；
 //   - A / B 字母贴在竖线两侧随滑杆移动（思路参考 AusBoss Image Compare A/B 的徽章定位，MIT）；
@@ -227,7 +226,6 @@ function createCompare(node) {
     });
     widget.serialize = false;
     widget.computeLayoutSize = () => ({ minHeight: MIN_HEIGHT, minWidth: 1 });
-    // 1.59 DomWidget.vue 用 computedDisabled 决定整块 DOM 的 pointer-events，
     // 每帧会被写成 disabled||connected；这里保持可交互（滑杆要收鼠标事件）。
     try {
         Object.defineProperty(widget, "computedDisabled", {

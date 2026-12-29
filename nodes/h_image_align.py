@@ -62,7 +62,6 @@ def _align_frames(image_batch=None, mode=None, filter=None, ratio=None,
 
     frames_src = frames_from_input(image_batch)
     if not frames_src:
-        # 保持旧契约：None / 空输入原样回传三元组，不抛异常（1.59 铁律）。
         return (image_batch, json.dumps(homographies), image_batch)
     n = len(frames_src)
     device = frames_src[0].device

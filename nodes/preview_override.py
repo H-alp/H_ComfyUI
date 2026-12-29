@@ -39,7 +39,7 @@ except Exception:
 import folder_paths
 import latent_preview
 try:
-    from comfy_api.latest import io  # 仅源 V3 类残留引用兼容；本文件已全改 V1
+    from comfy_api.latest import io
 except ImportError:
     io = None
 from PIL import Image, ImageOps

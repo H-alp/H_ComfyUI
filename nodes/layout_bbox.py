@@ -112,7 +112,6 @@ class HLayoutBBox:
             layout_elements=None, LayoutState=None, unique_id=None):
         # 输出真相仍是画板状态（前端手画 + 已应用的框），连线输入只暂存、不参与输出，
         # 因此「手动应用」策略下不接 JSON 或接了但未应用，原有行为零回归。
-        # parse_state 对 None / 非法 JSON / 脏字段全部兜底且不抛异常（1.59 铁律）。
         boxes = parse_state(LayoutState)["boxes"]
         payload = build_boxes(boxes)
 
@@ -142,8 +141,6 @@ class HLayoutBBox:
             incoming, warnings = parsed["boxes"], parsed["warnings"]
         # 按节点 id 存一份固定名背景图，前端 executed 被动接收（不再 POST 重跑上游）。
         # 画布尺寸无条件随 executed 回传给画板：前端「导入 JSON」还原中心化坐标时用它，
-        # 绝不能读接了连线后残留 1024 的 widget、也绝不能读背景原图尺寸。
-        # ui payload 铁律：每个值必须是可迭代 list。
         from .helpers.panel_source import panel_ui
         extra = {"hxd_layout_canvas": [{"width": out_w, "height": out_h}]}
         if layout_elements is not None or layout_json is not None:

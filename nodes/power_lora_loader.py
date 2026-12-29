@@ -127,7 +127,6 @@ class PowerLoraLoader:
 
     @classmethod
     def IS_CHANGED(cls, loras, **kwargs):
-        # ComfyUI 1.59 用 f(**inputs) 调 IS_CHANGED，会把 model/clip 一起传进来。
         # 若签名只收 loras 会抛 TypeError，异常被缓存层吞掉后写成 NaN，
         # NaN != NaN 导致本节点及整条下游链缓存永久失效（每次 Run 全图重跑）。
         # 这里用 **kwargs 吞掉多余输入；model/clip 本身靠祖先链参与签名，

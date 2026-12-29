@@ -70,7 +70,6 @@ class Sketch:
                 out = layer.unsqueeze(0).repeat(batch, 1, 1, 1)
         # 蒙版 = 标注 mask ∪ 像素笔迹（source 恒 union）；旧工作流无 paint 时逐位一致。
         # 顶层 blur 只羽化矢量标注 MASK；彩色标注（render_layers）保持锐利。
-        # .get 兜底：老版 parse_state 无 blur 键时零回归。
         mask_np = build_final_mask(width, height, marks, paint, state.get("blur", 0.0),
                                    fill_holes=state.get("fill_holes", False),
                                    roto_stroke=state.get("roto_stroke", True))

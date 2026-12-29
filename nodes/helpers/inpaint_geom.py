@@ -829,9 +829,10 @@ def resolve_seam(crop_info, softness, blend_mode):
 
 
 def stitch_back(crop_info, image, mask, blend, blend_mode, color_match,
-                color_restore=0.0, mask_grow_pct=0):
+                color_restore=0.0, mask_grow_pct=0, return_mask=False):
     """Paste the inpainted `image` back onto crop_info['image'] at the recorded
-    region, blended seamlessly. Returns (result[B,H,W,3], original[B,H,W,3]).
+    region, blended seamlessly. Returns (result[B,H,W,3], original[B,H,W,3]),
+    or also the stitched alpha as a full-frame mask [B,H,W] when return_mask=True.
 
     color_restore / mask_grow_pct are the Goohai CropRestore knobs: same-position
     robust color correction (0..1) and bbox-percentage mask dilation (0..30).
@@ -868,7 +869,28 @@ def stitch_back(crop_info, image, mask, blend, blend_mode, color_match,
     # softening is resolve_paste_alpha's job (a bilinear resize here would smear a
     # second gradient on top of the feather = a visible halo).
     if isinstance(mask, torch.Tensor):
-        base_alpha = mask_to_np(mask, ch, cw)
+        # A full-frame mask (e.g. H_Painter.mask) must be cropped at (x,y) like
+        # crop_info["mask"], never squeezed into the crop box.
+        mh, mw = int(mask.shape[-2]), int(mask.shape[-1])
+        if (mh, mw) == (H, W):
+            base_alpha = mask_to_np(mask, H, W)[y:y + ch, x:x + cw]
+        else:
+            # Crop-box mask (e.g. InpaintCrop.raw_mask): bilinear float32 resize
+            # preserves the roto feather gradient; mask_to_np's NEAREST + 8-bit
+            # quantization would turn an upscaled feather back into hard steps.
+            m = mask.detach().to("cpu", torch.float32).clamp(0.0, 1.0)
+            if m.dim() == 4:
+                m = m[:, 0] if m.shape[1] == 1 else m[..., 0]
+            if m.dim() == 3:
+                m = m[0]
+            if m.dim() != 2:
+                base_alpha = np.zeros((ch, cw), dtype=np.float32)
+            else:
+                if m.shape != (ch, cw):
+                    m = torch.nn.functional.interpolate(
+                        m[None, None], size=(ch, cw), mode="bilinear",
+                        align_corners=False)[0, 0]
+                base_alpha = m.numpy()
     elif isinstance(crop_info.get("mask"), torch.Tensor):
         base_alpha = mask_to_np(crop_info["mask"], H, W)[y:y + ch, x:x + cw]
     else:
@@ -893,7 +915,6 @@ def stitch_back(crop_info, image, mask, blend, blend_mode, color_match,
     patch = patch.to(out.device, out.dtype)
 
     # Goohai 颜色还原强度：与原图同位置像素比，鲁棒估计统一增益+偏移；
-    # 只修正整体色偏，不碰主体改动。放在旧 color_match 之前，两者可叠加。
     try:
         cr = max(0.0, min(1.0, float(color_restore)))
     except (TypeError, ValueError):
@@ -938,4 +959,29 @@ def stitch_back(crop_info, image, mask, blend, blend_mode, color_match,
             # the result was trimmed to min(B,C) above - trim original to match,
             # or the two outputs would have mismatched batch sizes.
             original = original[:out.shape[0]]
-    return out.clamp(0, 1), original.clamp(0, 1)
+    out = out.clamp(0, 1)
+    original = original.clamp(0, 1)
+    if not return_mask:
+        return out, original
+
+    # 全幅拼接蒙版：以 crop_info 携带的原全幅 mask 为底，拼接区替换为最终
+    # paste alpha（已含 mask_grow / 羽化 / 整块裁剪回退），与 out 逐像素对应。
+    bm = crop_info.get("mask")
+    if isinstance(bm, torch.Tensor):
+        if bm.dim() == 4:
+            bm = bm[:, 0] if bm.shape[1] == 1 else bm[..., 0]
+        if bm.dim() == 2:
+            bm = bm[None, ...]
+        if bm.dim() == 3 and int(bm.shape[-2]) == H and int(bm.shape[-1]) == W:
+            bm = bm[:1].detach().to("cpu", torch.float32)
+        else:
+            bm = torch.zeros((1, H, W), dtype=torch.float32)
+    else:
+        bm = torch.zeros((1, H, W), dtype=torch.float32)
+    out_mask = bm.clone()
+    a_full = a.detach().to("cpu", torch.float32)[None, ...]
+    out_mask[:, y:y + ch, x:x + cw] = a_full
+    out_mask = out_mask.clamp(0.0, 1.0).to(out.device, out.dtype)
+    if int(out_mask.shape[0]) == 1 and int(out.shape[0]) > 1:
+        out_mask = out_mask.repeat(out.shape[0], 1, 1)
+    return out, original, out_mask

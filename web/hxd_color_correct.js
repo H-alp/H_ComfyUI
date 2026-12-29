@@ -6,7 +6,6 @@
 // （复用 hxd_shared/curve_editor.mjs）；「实时刷新」按钮开后，参数写回自动局部重跑本链出图
 // （复用 hxd_shared/panel_source.mjs 的 runWorkflowOnce + collectOutputTargets，默认关）。
 //
-// 结构仿 hxd_grade_advanced.js / hxd_nuke_merge.js 已验证做法（1.62 前端）：
 //   - 主标量 widget 显示原生数字框 + 滑块；色轮/曲线 DOMWidget 用 computeSize 覆盖隐藏收缩；
 //   - 改 hidden 后 node._widgetSlotsDirty = true + setDirtyCanvas + 双重 rAF reflow；
 //   - onConfigure 回填 properties 后同步按钮文本、显隐与色轮/曲线值。
@@ -101,7 +100,6 @@ export function hxdCCDefaultHeight() {
 }
 
 /**
- * 曲线面板实际高度：优先取编辑器 DOM 实测高度（随节点宽度按 3:2 等比变化），
  * 未挂载/隐藏时回退基准 CURVE_H 或 0。
  */
 function curveWidgetHeight(node) {
@@ -114,11 +112,8 @@ function curveWidgetHeight(node) {
 
 /**
  * 纯函数：按节点当前展开状态算真实高度。
- * 新版 litegraph 会把「隐藏」的色轮/曲线 DOMWidget 仍按原尺寸计入节点高度，
- * 导致底部空白、节点虚高。改为由节点自身 state 决定，覆盖 node.computeSize 彻底绕开。
  * - 全收起：hxdCCDefaultHeight()（约 930px）
  * - 展开某组：+ 该组 gamma/gain 两个色轮高度
- * - 展开 Ranges 曲线：+ 曲线编辑器实测高度（随节点宽度等比跟随，不锁死）
  */
 export function hxdCCNodeHeight(state, node) {
   let h = hxdCCDefaultHeight();
@@ -238,7 +233,6 @@ function buildWheels(node, onChange) {
     });
     const name = wheelName({ tier, ctrl });
     wheel.root.dataset.hxdWheel = name;
-    // 关键（Vue 节点模式）：新版前端 DOMWidget 的占位高度读 getMinHeight()，不读 computeSize()。
     // 收起时必须让 getMinHeight 返回 0，否则 8 个色轮各按 150px 占位 → 底部 1200px 空白。
     let widget = null;
     widget = node.addDOMWidget(name, name, wheel.root, {
@@ -256,7 +250,6 @@ function buildWheels(node, onChange) {
 function buildCurves(node, onChange) {
   if (Array.isArray(node._hxdCCCurves) && node._hxdCCCurves.length) return;
   // 曲线编辑器的 writePts 需触发实时刷新：包装每个曲线 widget 的 setValue 回调不可靠，
-  // 改为在 sync 之外监听 pointerup（见下方 canvas 层）——这里用轮询 callback 注入。
   const ed = createCurveEditor({ node, curves: CURVES, title: "Ranges 曲线", onReset: onChange });
   // 同色轮：Vue 节点模式按 getMinHeight 占位，收起时返回 0，避免隐藏的曲线编辑器仍占 320px。
   let widget = null;
@@ -396,7 +389,6 @@ app.registerExtension({
       installLiveRefreshExitHooks();
 
       // 实时刷新：参数写回后防抖 260ms 局部重跑本链（仅下游输出节点，非全局）。
-      // 铁律：绝不订阅 executed/execution_success 触发自身——会形成执行→提交→再执行自激。
       const statusEl = node._hxdCCStatus;
       const requestAutoRun = () => {
         if (!state.live || state.disposed) return;
@@ -487,7 +479,6 @@ app.registerExtension({
       // 折叠按钮 / Ranges / 实时刷新仍在末尾，色轮夹在对应参数与下一个参数之间。
       applyWheelOrder(node);
 
-      // 关键：新版 litegraph 每帧 _arrangeWidgets 会用 contentHeight 把节点 setSize 撑回去，
       // 且隐藏的色轮/曲线 DOMWidget 仍按原尺寸计入 contentHeight → 底部空白、虚高到 795px+。
       // 双保险：① 覆盖 computeSize 给出 state 决定的高度；② hook setSize 拦截每帧的撑高调用。
       // 只在"全收起"（无展开组、无曲线）时锁定到默认高度；一旦展开任一高级/曲线则放行，
@@ -510,7 +501,6 @@ app.registerExtension({
         };
       }
 
-      // v6 根因：litegraph 的 _arrangeWidgets 只撑高、不缩小——
       //   !vueNodesMode && contentHeight > bodyHeight && setSize([w, contentHeight])
       // 从旧 workflow 恢复的 node.size[1]=795，压缩后 contentHeight=582 < bodyHeight，
       // setSize 永不触发 → 上面的 setSize hook 根本没机会执行 → 节点永远虚高。

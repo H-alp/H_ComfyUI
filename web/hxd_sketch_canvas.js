@@ -19,11 +19,11 @@ import {
   BEZIER_TYPES, deriveBezier, sampleBezier, toCurveScreen, fromCurveScreen,
   hitBezierHandle, moveBezierHandle, ensureBezierHandles, parseBezier, transformBezier,
   fillPolygonPath,
-} from "./hxd_shared/bezier_path.mjs?v=20261227b";
+} from "./hxd_shared/bezier_path.mjs?v=20261229a";
 import {
   rotoFeatherRamp, rotoBBox, hxdRotoDrawCurve, hxdRotoDrawFeather,
   createRotoController,
-} from "./hxd_shared/roto_core.mjs?v=20261227b";
+} from "./hxd_shared/roto_core.mjs?v=20261229a";
 import {
   handlesFromPivot, hitGizmoHandle, computeGizmoDrag, drawGizmoHandles,
 } from "./hxd_shared/transform_gizmo.mjs?v=20261227a";
@@ -34,7 +34,6 @@ import {
 const NODE_TYPE = "H_Painter";
 const W = "hxd_sketch_canvas";
 // 独立的 widget TYPE：不能与 name 相同，也不能撞到任何已注册的 Vue widget
-// 组件名，否则 Nodes 2.0 会用那个组件替掉我们的 DOM（Pixaroma 实测：registered
 // Vue type would swallow the DOM），表现为图能画出来但整块画板收不到指针事件。
 const WTYPE = "hxd_sketch_canvas_ui";
 const HIDDEN_INPUT = "SketchState";
@@ -106,9 +105,9 @@ function nearestColorName(hex) {
   return best;
 }
 
-/* ---- 标注变换几何：全部内联（不新增 mjs 静态导出——旧缓存缺导出会让整块脚本不执行）。
-   坐标约定与后端 sketch_engine.py 一致：pts 归一化 0..1，rot 弧度，绕标注自身
-   bbox 中心旋转；canvas 的 y 向下，正角顺时针，公式 x'=c*x-s*y, y'=s*x+c*y。 */
+/* ---- 标注变换几何：与后端 sketch_engine.py 同约定 ----
+   pts 归一化 0..1，rot 弧度，绕标注自身 bbox 中心旋转；
+   canvas y 向下，正角顺时针，公式 x'=c*x-s*y, y'=s*x+c*y。 */
 const NUKE_MODE = { rot: "rotate", n: "scaleY", s: "scaleY", e: "scaleX", w: "scaleX", center: "move", diag: "scale", pivot: "pivot" };
 function markCenter(m, iw, ih) {
   // pivot 与 H_Transform 的 center_x/y 同语义：显式轴心优先，缺省回退标注 bbox 中心
@@ -350,11 +349,7 @@ function loaderInfo(node) {
 }
 async function loaderFor(node) { return loaderInfo(node)?.url || null; }
 
-/* ---- 样式 ----
-   不注入 .lg-node-widgets 的 grid-template-rows：Nodes 2.0 下 DOM widget 的
-   root 挂在覆盖层、closest() 取不到该容器，变量从未赋值 → var() 失效 →
-   Vue 网格行高崩坏，渲染窗口被裁、往下拉只拉开按钮间距。改为 Pixaroma
-   验证过的 fill 方案：root 填行 + inner absolute 铺满 + computeLayoutSize 固定高度。 */
+/* ---- 样式：root 填 widget 行 + inner absolute 铺满 + computeLayoutSize 固定高度 ---- */
 const CSS = `
 /* root 只负责填满 ComfyUI 给的 widget 行；布局放在 inner，因为 ComfyUI 会接管
    root 的 display（经典/Nodes2 双渲染器都如此）。指针事件绑在 inner 内，root 不设
@@ -454,8 +449,6 @@ function createPreview(node) {
   const list = document.createElement("div"); list.className = "hxd-sk-list";
   const strokeList = document.createElement("div"); strokeList.className = "hxd-sk-list hxd-sk-strokes";
   const paintbar = document.createElement("div"); paintbar.className = "hxd-sk-paintbar";
-  // 去掉原底部两输入框：提示词/文字内容改为列表行内直接编辑（对齐 H_layoutBBox）
-  // 参数条放在画布与列表之前：节点高度固定时列表/画布先被压缩，描边/补洞等开关不会被挤出可视区。
   // 全屏精修用显式 grid-column/grid-row 定位，与 DOM 顺序无关。
   inner.append(bar, paintbar, viewport, list, strokeList);
 
@@ -476,7 +469,6 @@ function createPreview(node) {
     });
   } catch (_) { widget.options.canvasOnly = !window.LiteGraph?.vueNodesMode; }
   // DomWidget.vue 用 widget.computedDisabled 决定整块 DOM 的 pointer-events：
-  // 1.59 的 updateComputedDisabled() 每帧写入 (widget.disabled || connected)，
   // 一旦为 true，整块画板（含所有按钮）被设成 pointer-events:none —— 图能显示
   // 但按钮和画板都点不动。Pixaroma keepRowWhenWired 同款：getter 恒 false 覆盖。
   try {
@@ -598,7 +590,6 @@ function createPreview(node) {
   }
   const hardSlider = mkSlider("硬度", 0, 100, state.hardness, 1, (v) => { state.hardness = v; }, (v) => v + "%");
   // 模糊/补洞是后端参数：改完必须写回 SketchState，并提示用户重新运行工作流才生效。
-  // 之前 maskDirty=false 时 commit 会丢掉已有 paint，导致界面显示 0 但执行仍用旧 blur。
   const paramsChanged = () => {
     commit();
     if (state.strokes.length || state.maskDirty) status.textContent = "参数已更新，重新运行工作流后生效";
@@ -615,7 +606,7 @@ function createPreview(node) {
   const outlineCheck = document.createElement("input");
   outlineCheck.type = "checkbox"; outlineCheck.checked = state.rotoStroke;
   outlineCheck.className = "hxd-sk-outline";
-  outlineCheck.title = "roto 描边：关闭后 roto 不再画彩色轮廓线与金色虚线引导，生成的蒙版也只保留填充区域、不画描边轮廓；即时作用于已画 roto";
+  outlineCheck.title = "roto 描边：关闭后 roto 不再画彩色轮廓线，生成的蒙版也只保留填充区域、不画描边轮廓；金色虚线编辑引导始终保留；即时作用于已画 roto";
   outlineLabel.title = outlineCheck.title;
   outlineLabel.append(outlineCheck, document.createTextNode("roto 描边")); paintbar.append(outlineLabel);
   outlineCheck.addEventListener("change", () => {
@@ -655,7 +646,6 @@ function createPreview(node) {
       removeMarks: state.removeMarks, promptOn: state.promptOn,
       // 顶层 blur 独立于 paint：只有框/圆/箭头/文字（无笔迹）时也要羽化 MASK。
       blur: state.blurRadius,
-      // 顶层补洞：无笔迹时（仅描边形状闭环等）也生效；同时保留在 paint 内兼容旧版。
       fillHoles: state.fillHoles,
       // roto 描边开关透传到后端：关闭后 roto 只写填充区域，不画描边环与轮廓外扩。
       rotoStroke: state.rotoStroke,
@@ -1031,8 +1021,10 @@ function createPreview(node) {
         }
         if (state.rotoStroke) {
           ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.lineJoin = "round"; ctx.stroke();
-          ctx.strokeStyle = "rgba(255,210,26,.9)"; ctx.lineWidth = 1.2; ctx.setLineDash([5, 4]); ctx.stroke();
         }
+        // 金色虚线是 roto 编辑引导，与 H_Inpaint_Crop 同构：不受「roto 描边」开关门控，始终可见
+        ctx.strokeStyle = "rgba(255,210,26,.9)"; ctx.lineWidth = 1.2; ctx.setLineDash([5, 4]); ctx.stroke();
+        ctx.setLineDash([]);
         ctx.restore();
       } else if (m.type === "arrow") {
         const a = pts[pts.length - 2], b = pts[pts.length - 1];
@@ -1499,7 +1491,6 @@ function createPreview(node) {
     if (!state.cursorInside) return;
     // 必须复用 stagePos 的 buffer 坐标（canvas.width/rect.width 换算）。
     // 直接用 clientX-rect.left 是屏幕像素：ComfyUI 画布缩放时 DOM overlay 带 transform:scale，
-    // 屏幕像素 ≠ CSS 布局像素，圆点会与落笔点差一个 scale 倍（"画的位置与圆点错位"根因）。
     const p = stagePos(e);
     state.cursorNorm = normPos(e);
     brushCursor.style.left = `${p.x}px`;
@@ -1629,7 +1620,6 @@ function createPreview(node) {
     }
     if (state.tool === "text") {
       if (state.marks.length >= MAX_MARKS) { status.textContent = `最多 ${MAX_MARKS} 个标注`; return; }
-      // 点一下放置文字标注，内容在下方列表行内直接改（不再依赖独立输入框）
       pushUndo();
       const textMark = { type: "text", color: state.color, w: state.w, pts: [p], text: "文字", note: "" };
       textMark.stroke = state.stroke ?? brushStrokeRatio();

@@ -521,7 +521,6 @@ class QwenPromptOptimizer:
 
     @classmethod
     def IS_CHANGED(cls, 种子值=0, **kwargs):
-        # 种子值若接了上游连线，1.59 在 IS_CHANGED 阶段传 None
         # （get_input_data 无 execution_list → mark_missing），int(None) 抛
         # TypeError → IsChangedCache 写 NaN → 全图缓存永久失效。返回稳定哨兵。
         try:
@@ -625,6 +624,5 @@ class QwenPromptOptimizer:
         }
 
 
-# 旧版 QwenPromptOptimizer 不再注册；共用 helper 与 H_QwenPromptOptimizer 继续提供。
 NODE_CLASS_MAPPINGS = {}
 NODE_DISPLAY_NAME_MAPPINGS = {}

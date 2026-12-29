@@ -8,7 +8,7 @@
 
 输入 element 统一为 H_layoutBBox 的官方数组：每项
 {type: object|character|text, bbox:[y0,x0,y1,x1] 0..1000, desc, text?, color_palette?}。
-铁律：text 字段逐字保留，任何清洗/翻译/增强/格式转换都不改写它。
+text 字段逐字保留，任何清洗/翻译/增强/格式转换都不改写它。
 """
 from __future__ import annotations
 
@@ -157,7 +157,7 @@ class HLayoutPrompt:
         "· Ideogram 4.6：官方 text_to_image_v1 的 compositional_deconstruction JSON（0..1000 yxyx）；\n"
         "· FLUX 3 Klein Layout：官方单行训练格式「全局 caption（含 <id>）+ 空格 + JSON 数组」（0..1000 yxyx）。\n"
         "清洗只体检不改写要渲染的文字；翻译把整体描述与各框样式描述转成英文术语；"
-        "增强为可选受控词表。铁律：text 字段逐字保留，任何开关都不改它。"
+        "增强为可选受控词表。text 字段逐字保留，任何开关都不改它。"
     )
     CATEGORY = "⚙️ HXD/📝 Prompt"
     FUNCTION = "run"

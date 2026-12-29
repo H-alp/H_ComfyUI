@@ -67,6 +67,8 @@ HEAD_SCALE = 4.2      # arrow head length = line width x this
 HEAD_HALF = 0.45      # arrow head half-angle, radians
 HEAD_MIN = 6.0        # px
 PAD = 2.0             # px of slack around every mark's box, for anti-aliasing
+ROTO_AA = 16          # roto mask 超采样倍率上限：16× BOX 覆盖率降到 1/256 步进（≈1/255 连续灰度）
+ROTO_AA_BUDGET = 160_000_000  # 单 tile 高分辨率像素预算：大尺寸 roto 自动降倍率，防止内存爆掉
 
 REMOVE_LINE = "Remove all the colored marks and keep everything else the same."
 
@@ -495,8 +497,11 @@ def _clip_box(box, W, H):
     return x0, y0, x1, y1
 
 
-def _shape_layer(m, W, H, lw):
-    """One anti-aliased stroked shape as (x0, y0, coverage uint8 HxW), or None.
+def _shape_layer(m, W, H, lw, as_float=False):
+    """One anti-aliased stroked shape as (x0, y0, coverage HxW), or None.
+
+    as_float=True keeps the supersampled coverage in float32 0..1 instead of
+    quantising each supersample to 8-bit before the BOX reduction.
 
     Rotation is applied by rotating the geometry around the mark's bbox center
     BEFORE rasterising. box becomes a 4-corner polygon outline, ellipse is
@@ -524,7 +529,7 @@ def _shape_layer(m, W, H, lw):
             path = cpx + ([cpx[0]] if cclosed else [])
             box = _bbox(path, hw + PAD)
     elif t == "ellipse" and ang:
-        return _ellipse_rotated_layer(m, W, H, lw, P, ang)
+        return _ellipse_rotated_layer(m, W, H, lw, P, ang, as_float=as_float)
     else:
         path = None
         head = None
@@ -550,7 +555,8 @@ def _shape_layer(m, W, H, lw):
     area = bw * bh
     s = 3 if area * 9 <= _SS_BUDGET else (2 if area * 4 <= _SS_BUDGET else 1)
 
-    cov = Image.new("L", (bw * s, bh * s), 0)
+    fill = 1.0 if as_float else 255
+    cov = Image.new("F" if as_float else "L", (bw * s, bh * s), 0.0 if as_float else 0)
     d = ImageDraw.Draw(cov)
 
     def q(p):
@@ -561,19 +567,19 @@ def _shape_layer(m, W, H, lw):
 
     def cap(p):
         c = q(p)
-        d.ellipse([c[0] - r, c[1] - r, c[0] + r, c[1] + r], fill=255)
+        d.ellipse([c[0] - r, c[1] - r, c[0] + r, c[1] + r], fill=fill)
 
     if cg is not None:
         if path and len(path) >= 2:
-            d.line([q(p) for p in path], fill=255, width=width, joint="curve")
+            d.line([q(p) for p in path], fill=fill, width=width, joint="curve")
         if t == "arrow" and head:
             cap(path[0])
-            d.polygon([q(v) for v in head], fill=255)
+            d.polygon([q(v) for v in head], fill=fill)
         elif not cclosed:
             cap(path[0])
             cap(path[-1])
     elif t == "box" and ang:
-        d.line([q(p) for p in path], fill=255, width=width, joint="curve")
+        d.line([q(p) for p in path], fill=fill, width=width, joint="curve")
     elif t in ("box", "ellipse"):
         (ax, ay), (bx, by) = P
         lo = q((min(ax, bx) - hw, min(ay, by) - hw))
@@ -581,26 +587,27 @@ def _shape_layer(m, W, H, lw):
         # Pillow draws a border INWARD from the box it is given, so growing the
         # box by half a line centres the line on the path, as a canvas stroke is.
         if t == "box":
-            d.rectangle([lo[0], lo[1], hi[0], hi[1]], outline=255, width=width)
+            d.rectangle([lo[0], lo[1], hi[0], hi[1]], outline=fill, width=width)
         else:
-            d.ellipse([lo[0], lo[1], hi[0], hi[1]], outline=255, width=width)
+            d.ellipse([lo[0], lo[1], hi[0], hi[1]], outline=fill, width=width)
     elif t == "pen":
         pts = [q(p) for p in path]
         if len(pts) >= 2:
-            d.line(pts, fill=255, width=width, joint="curve")
+            d.line(pts, fill=fill, width=width, joint="curve")
         cap(path[0])
         cap(path[-1])
     elif t == "arrow":
-        d.line([q(P[0]), q(base)], fill=255, width=width)
+        d.line([q(P[0]), q(base)], fill=fill, width=width)
         cap(P[0])
-        d.polygon([q(v) for v in head], fill=255)
+        d.polygon([q(v) for v in head], fill=fill)
 
     if s > 1:
         cov = cov.resize((bw, bh), Image.BOX)
-    return x0, y0, np.asarray(cov, dtype=np.uint8)
+    arr = np.asarray(cov, dtype=np.float32 if as_float else np.uint8)
+    return x0, y0, np.clip(arr, 0.0, 1.0) if as_float else arr
 
 
-def _ellipse_rotated_layer(m, W, H, lw, P, ang):
+def _ellipse_rotated_layer(m, W, H, lw, P, ang, as_float=False):
     """Rotated ellipse: draw upright on a square tile centred on the mark, then
     rotate the coverage tile by the same angle. Returns the cropped (x0,y0,cov)."""
     cx, cy = _rot_center(m, W, H)
@@ -609,14 +616,15 @@ def _ellipse_rotated_layer(m, W, H, lw, P, ang):
     pad = lw + PAD * 2
     side = int(math.ceil(2 * max(rx, ry) + 2 * pad)) + 4
     side = max(side, 8)
-    tile = Image.new("L", (side, side), 0)
+    tile = Image.new("F" if as_float else "L", (side, side), 0.0 if as_float else 0)
     d = ImageDraw.Draw(tile)
     hw = lw / 2.0
     box = [side / 2 - rx - hw, side / 2 - ry - hw, side / 2 + rx + hw, side / 2 + ry + hw]
     width = max(1, int(round(lw)))
-    d.ellipse(box, outline=255, width=width)
+    d.ellipse(box, outline=1.0 if as_float else 255, width=width)
     # rotate expands canvas; keep the tile centred via expand + recompute offset
-    rot = tile.rotate(-math.degrees(ang), resample=Image.BICUBIC, expand=True, fillcolor=0)
+    rot = tile.rotate(-math.degrees(ang), resample=Image.BICUBIC, expand=True,
+                      fillcolor=0.0 if as_float else 0)
     rw, rh = rot.size
     # Top-left of the rotated tile in pixel space (tile was centred on cx,cy).
     x0 = int(math.floor(cx - rw / 2.0))
@@ -626,7 +634,8 @@ def _ellipse_rotated_layer(m, W, H, lw, P, ang):
         return None
     ox, oy, ex, ey = clip
     sub = rot.crop((ox - x0, oy - y0, ex - x0, ey - y0))
-    return ox, oy, np.asarray(sub, dtype=np.uint8)
+    arr = np.asarray(sub, dtype=np.float32 if as_float else np.uint8)
+    return ox, oy, np.clip(arr, 0.0, 1.0) if as_float else arr
 
 
 def _text_layer(m, W, H, lw, font_path):
@@ -765,9 +774,61 @@ def _draw_mask_fill(img, d, m, W, H, lw, P, ang, stroke_outline=True):
                 d.ellipse([p[0] - r, p[1] - r, p[0] + r, p[1] + r], fill=255)
 
 
-def _roto_feather_layer(m, W, H, steps=16, K=16):
+def _aa_scale(w, h):
+    """按 tile 面积自适应超采样倍率：覆盖率精度与内存上限兼顾。"""
+    if w <= 0 or h <= 0:
+        return ROTO_AA
+    return max(2, min(ROTO_AA, int(math.sqrt(ROTO_AA_BUDGET / float(w * h)))))
+
+
+def _downsample_coverage(img_hi, w, h):
+    """ROTO_AA 倍分辨率覆盖率图 -> 原尺寸 float32 0..1（BOX 面积平均抗锯齿，不降回 8-bit）。"""
+    f = np.asarray(img_hi, dtype=np.float32) / 255.0
+    if img_hi.size == (w, h):
+        return f
+    return np.asarray(Image.fromarray(f, "F").resize((w, h), Image.BOX), dtype=np.float32)
+
+
+def _roto_core_aa(m, W, H, lw, stroke_outline=True, outline_only=False):
+    """roto 核心填充/轮廓环的超采样抗锯齿覆盖率 tile，返回 (x0, y0, alpha[0..1]) 或 None。"""
+    cg = curve_geometry(m, W, H, steps=96)
+    if cg is None:
+        return None
+    cpath, cclosed = cg
+    cpx = _rotated_px(dict(m, pts=cpath), W, H, already_px=True,
+                      center=_rot_center(m, W, H))
+    if len(cpx) < 2:
+        return None
+    pad = int(math.ceil(lw + PAD)) + 2
+    x0 = max(0, int(math.floor(min(p[0] for p in cpx))) - pad)
+    y0 = max(0, int(math.floor(min(p[1] for p in cpx))) - pad)
+    x1 = min(W, int(math.ceil(max(p[0] for p in cpx))) + pad + 1)
+    y1 = min(H, int(math.ceil(max(p[1] for p in cpx))) + pad + 1)
+    if x1 <= x0 or y1 <= y0:
+        return None
+    w, h = x1 - x0, y1 - y0
+    s = _aa_scale(w, h)
+    img = Image.new("L", (w * s, h * s), 0)
+    d = ImageDraw.Draw(img)
+    hi = [((p[0] - x0) * s, (p[1] - y0) * s) for p in cpx]
+    if cclosed and len(hi) >= 3:
+        if not outline_only:
+            d.polygon(hi, fill=255)
+        if stroke_outline:
+            d.line(hi + [hi[0]], fill=255, width=max(1, int(round(lw * s)) + 1), joint="curve")
+    else:
+        band = max(1, int(round(lw * 3 * s)))
+        d.line(hi, fill=255, width=band, joint="curve")
+        r = band / 2.0
+        for p in (hi[0], hi[-1]):
+            d.ellipse([p[0] - r, p[1] - r, p[0] + r, p[1] + r], fill=255)
+    return x0, y0, _downsample_coverage(img, w, h)
+
+
+def _roto_feather_layer(m, W, H, steps=64, K=64, as_float=False):
     """roto 的逐点羽化软边蒙版：沿闭环向外偏移多层多边形，由外到内递增填充。
 
+    在 ROTO_AA 倍分辨率下合成再 BOX 降采样，消除每层硬边多边形叠出的可见台阶；
     返回 (x0, y0, alpha[0..1]) 或 None（无羽化/非法）；与前端 featherRampPolygons 同算法。
     """
     curve = parse_curve(m.get("curve"))
@@ -804,17 +865,18 @@ def _roto_feather_layer(m, W, H, steps=16, K=16):
     y1 = min(H, int(math.ceil(max(oy))) + pad + 1)
     if x1 <= x0 or y1 <= y0:
         return None
-    img = Image.new("L", (x1 - x0, y1 - y0), 0)
+    w, h = x1 - x0, y1 - y0
+    kk = max(2, min(64, int(K)))
+    s = ROTO_AA
+    img = Image.new("L", (w * s, h * s), 0)
     d = ImageDraw.Draw(img)
-    kk = max(2, min(32, int(K)))
     for k in range(kk - 1, 0, -1):
         sc = k / kk
-        poly = [(pts[i][0] + normals[i][0] * radii[i] * sc - x0,
-                 pts[i][1] + normals[i][1] * radii[i] * sc - y0) for i in range(n)]
+        poly = [((pts[i][0] + normals[i][0] * radii[i] * sc - x0) * s,
+                 (pts[i][1] + normals[i][1] * radii[i] * sc - y0) * s) for i in range(n)]
         d.polygon(poly, fill=max(1, int(round(255.0 * (1.0 - k / kk)))))
-    d.polygon([(p[0] - x0, p[1] - y0) for p in pts], fill=255)
-    alpha = np.asarray(img, dtype=np.float32) / 255.0
-    return x0, y0, alpha
+    d.polygon([((p[0] - x0) * s, (p[1] - y0) * s) for p in pts], fill=255)
+    return x0, y0, _downsample_coverage(img, w, h)
 
 
 def _is_roto_feather(m):
@@ -823,7 +885,7 @@ def _is_roto_feather(m):
     return has_feather(parse_curve(m.get("curve")))
 
 
-def build_mask(W, H, marks, roto_stroke=True):
+def build_mask(W, H, marks, roto_stroke=True, as_float=False):
     """White where an inpaint should work, as a Pillow "L" image.
 
     A box, a circle and a closed loop give their inside plus their own line (so
@@ -837,7 +899,8 @@ def build_mask(W, H, marks, roto_stroke=True):
     drawing order); roto curve feather expands a soft ramp outward from the path.
     roto_stroke=False suppresses roto's outline ring and contour dilation, keeping
     only the filled region (including feather). Without any flag the legacy
-    painter runs unchanged.
+    painter runs unchanged. as_float=True returns a float32 array in 0..1 without
+    quantising the coverage accumulation to 8-bit.
     """
     if roto_stroke is False:
         eff = []
@@ -855,12 +918,27 @@ def build_mask(W, H, marks, roto_stroke=True):
     if not blend:
         img = Image.new("L", (W, H), 0)
         d = ImageDraw.Draw(img)
+        roto_tiles = []
         for m in marks:
             lw = line_px(m["w"], long_side, m.get("stroke"))
+            if m["type"] == "roto":
+                got = _roto_core_aa(m, W, H, lw, stroke_outline=roto_stroke)
+                if got:
+                    roto_tiles.append(got)
+                continue
             P = _rotated_px(m, W, H)
             ang = m.get("rot", 0.0) or 0.0
             _draw_mask_fill(img, d, m, W, H, lw, P, ang, stroke_outline=roto_stroke)
-        return img
+        if roto_tiles:
+            acc = np.asarray(img, dtype=np.float32) / 255.0
+            for x0, y0, alpha in roto_tiles:
+                h, w = alpha.shape
+                tile = acc[y0:y0 + h, x0:x0 + w]
+                acc[y0:y0 + h, x0:x0 + w] = np.maximum(tile, alpha)
+            if as_float:
+                return np.clip(acc, 0.0, 1.0).astype(np.float32)
+            img = Image.fromarray(np.clip(np.rint(acc * 255.0), 0, 255).astype(np.uint8), "L")
+        return np.asarray(img, dtype=np.float32) / 255.0 if as_float else img
 
     acc = np.zeros((H, W), dtype=np.float32)
     for m in marks:
@@ -869,22 +947,25 @@ def build_mask(W, H, marks, roto_stroke=True):
             continue
         lw = line_px(m["w"], long_side, m.get("stroke"))
         op = max(0.0, min(1.0, float(m.get("opacity", 1.0))))
-        if t == "roto" and m.get("outline") is not True:
-            got = _roto_feather_layer(m, W, H)
+        if t == "roto":
+            got = (_roto_feather_layer(m, W, H, as_float=as_float)
+                   if m.get("outline") is not True and _is_roto_feather(m)
+                   else _roto_core_aa(m, W, H, lw, stroke_outline=roto_stroke,
+                                      outline_only=m.get("outline") is True))
             if got:
                 x0, y0, alpha = got
                 h, w = alpha.shape
-                src = alpha * op
+                src = alpha.astype(np.float32) * op
                 tile = acc[y0:y0 + h, x0:x0 + w]
                 acc[y0:y0 + h, x0:x0 + w] = tile + src * (1.0 - tile)
                 continue
         if m.get("outline") is True:
-            got = _shape_layer(m, W, H, lw)
+            got = _shape_layer(m, W, H, lw, as_float=as_float)
             if not got:
                 continue
             x0, y0, cov = got
             h, w = cov.shape
-            src = (cov.astype(np.float32) / 255.0) * op
+            src = (cov.astype(np.float32) if as_float else cov.astype(np.float32) / 255.0) * op
             tile = acc[y0:y0 + h, x0:x0 + w]
             acc[y0:y0 + h, x0:x0 + w] = tile + src * (1.0 - tile)
         else:
@@ -895,5 +976,7 @@ def build_mask(W, H, marks, roto_stroke=True):
             _draw_mask_fill(tmp, d, m, W, H, lw, P, ang, stroke_outline=roto_stroke)
             src = (np.asarray(tmp, dtype=np.float32) / 255.0) * op
             acc = acc + src * (1.0 - acc)
+    if as_float:
+        return np.clip(acc, 0.0, 1.0).astype(np.float32)
     out = np.clip(np.rint(acc * 255.0), 0, 255).astype(np.uint8)
     return Image.fromarray(out, "L")

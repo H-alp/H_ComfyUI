@@ -148,9 +148,8 @@ def _conditioning_from_safetensors(model_dir):
 def _resolve_conditioning(dit_path):
     """三级回退求 conditioning：模型目录 safetensors → 内置/独立 TE 的 .pt。
 
-    实测 TE 的 pos_emb.pt / neg_emb.pt 与 seedvr2 safetensors 自带的
-    positive_conditioning / negative_conditioning 逐字节一致（shape/dtype 相同，
-    最大差值 0.0），所以 safetensors 优先可在完全不带 TE 二进制时自足加载。
+    TE 的 pos_emb.pt / neg_emb.pt 与 safetensors 自带的 conditioning 一致，
+    故 safetensors 优先可在不带 TE 二进制时自足加载。
     """
     r = _conditioning_from_safetensors(os.path.dirname(dit_path))
     if r:
@@ -190,14 +189,10 @@ def _inject_conditioning(sd, dit_path=None):
 
 
 def _find_gguf_modules():
-    """遍历 sys.modules 定位已加载的 ComfyUI-GGUF 子模块。
+    """遍历 sys.modules 按 __file__ 路径与独有符号定位已加载的 ComfyUI-GGUF 子模块。
 
-    ComfyUI-GGUF 的模块名带连字符（ComfyUI-GGUF），在真实 ComfyUI 进程里既不在
-    sys.path、sys.modules 的 key 也不是干净的包名，importlib.import_module(
-    "ComfyUI-GGUF.ops") 会 ModuleNotFoundError。离线测试因为把 custom_nodes 加进
-    sys.path 才碰巧通过——这正是此前只测不报、实机报错的根因。
-    改为按 __file__ 路径 + 各模块独有符号识别（KJNodes / qwen3vl_te_patch.py 同款，
-    已在实机验证），不依赖模块名，也不依赖 sys.path。
+    带连字符的包名不能按名 import，且真实 ComfyUI 进程不把 custom_nodes 放进
+    sys.path；按路径 + 符号识别不依赖模块名与 sys.path。
     """
     found = {}
     for m in list(sys.modules.values()):
@@ -217,15 +212,10 @@ def _find_gguf_modules():
 
 
 def _gguf_backend():
-    """取 ComfyUI-GGUF 的底层组件（优先从已加载模块定位，见 _find_gguf_modules）。
-
-    真实 ComfyUI 启动时已 import ComfyUI-GGUF，sys.modules 里直接有，绝不会按名
-    import；这正是本次实机崩溃（按名 import 带连字符包名失败）的修复点。
-    """
+    """取 ComfyUI-GGUF 的底层组件（优先从已加载模块定位，见 _find_gguf_modules）。"""
     mods = _find_gguf_modules()
     if not all(k in mods for k in ("ops", "loader", "nodes")):
-        # 当前进程尚未加载 ComfyUI-GGUF（离线测试 / 独立脚本）。此分支在真实 ComfyUI
-        # 里走不到；仅当 sys.path 含 custom_nodes 时才能成功，属测试兜底路径。
+        # 当前进程尚未加载 ComfyUI-GGUF（独立脚本）
         for name in ("ComfyUI-GGUF.ops", "ComfyUI-GGUF.loader",
                      "ComfyUI-GGUF.nodes", "ComfyUI-GGUF.dequant"):
             try:
@@ -234,7 +224,7 @@ def _gguf_backend():
                 pass
         mods = _find_gguf_modules()
     if not all(k in mods for k in ("ops", "loader", "nodes")):
-        # 预期位置从本插件相对路径推导，不写死本机盘符（换电脑仍给出正确提示）
+        # 从本插件相对路径推导预期位置
         try:
             _custom_nodes = os.path.dirname(os.path.dirname(
                 os.path.dirname(os.path.abspath(__file__))))
@@ -255,9 +245,8 @@ def _gguf_backend():
 def _load_gguf_state_dict(path):
     """精简 GGUF reader：输出与 ComfyUI-GGUF.gguf_sd_loader 同构的 state dict。
 
-    与上游唯一差别：不做 general.architecture 白名单校验。用户的 SeedVR2 GGUF
-    arch="seedvr" 不在上游 IMG_ARCH_LIST，直接被拒；但权重 key 与核心 NaDiT
-    完全一致，核心 model_detection 能正确识别 3B/7B。
+    不做 general.architecture 白名单校验：SeedVR2 GGUF 的 arch="seedvr" 不在上游
+    IMG_ARCH_LIST，但权重 key 与核心 NaDiT 一致，核心 model_detection 能识别 3B/7B。
     """
     import gguf
     GGMLTensor, _GGMLOps, _Patcher, get_orig_shape, dequant_mod = _gguf_backend()

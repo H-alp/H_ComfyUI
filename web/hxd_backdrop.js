@@ -2,7 +2,6 @@
 //
 // 【架构】完全自建 group 容器，数据存 graph.extra.hxdBackdrops（随工作流序列化），
 // 画在 canvas.onDrawBackground（bgcanvas，节点/连线天然在其上层），交互用 window
-// capture pointerdown。从 Pixaroma pixgroup 移植并裁剪，去掉其生态专属 bridge
 // （Align / NodeColors / GroupSwitch / Help），加入独有 Markdown 标注
 // （背景文字渲染 + 双击就地编辑 + header MD 按钮）。
 //
@@ -16,7 +15,6 @@
 // 轻量 Markdown(# 粗 斜 码 列表 引用 链接 分割线) / 字号·对齐·文字样式·徽章 /
 // 选中·复制粘贴·删除 / 右键菜单 / 序列化 / 子图隔离 / 多开隔离。
 //
-// 【铁律】不挂 app.canvas 全局属性做状态（曾致左键退回 panning）；异常不静默吞。
 
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
@@ -340,7 +338,6 @@ function fontFor(style, px) {
   return `${pre}${px}px ${fam}`;
 }
 // ---- GFM 表格 ----
-// 拆分一行表格：按未转义的 | 切列，去掉首尾空列，保留 \| 转义的竖线。
 function splitTableRow(raw) {
   let s = String(raw || "").trim();
   if (s.startsWith("|")) s = s.slice(1);
@@ -679,9 +676,7 @@ function btnScale(g) {
 }
 
 /* ----- 折叠栏共同计时：背板内所有节点共用一只表，挂在折叠条右下角 -----
- * 与 hxd_profiler_badge.js 节点右下角耗时徽章同款（主题蓝底白字，x.xxs / xxxms）。
- * 执行事件驱动：板内首节点开始 → 起表并挂出徽章；板内其余节点沿用同一只表；执行离开该背板 /
- * 整图结束 → 停表冻结本次共同耗时并隐藏徽章（空闲不常驻）。刷新由 100ms 心跳驱动，仅在跑表时重绘。
+ * 执行事件驱动：板内首节点开始 → 起表并挂出徽章；其余节点沿用同一只表；执行离开该背板 /
  */
 const FOLD_CLOCK_W = 52;                 // 蓝底白字耗时徽章（"6.20s" / "999ms"）
 const FOLD_CLOCK_TICK_MS = 100;
@@ -704,7 +699,7 @@ function foldClockVisible(g) {
   const t = _foldTimers.get(String(g.id));
   return !!(t && t.running);
 }
-// 与 hxd_profiler_badge.js 的 formatTime 完全同口径：>=1000ms 为 "x.xxs"，否则整数 "xxxms"
+// >=1000ms 为 "x.xxs"，否则整数 "xxxms"
 function fmtFoldClock(ms) {
   const n = Math.max(0, Number(ms) || 0);
   return n >= 1000 ? (n / 1000).toFixed(2) + "s" : Math.round(n) + "ms";
@@ -897,7 +892,6 @@ function openZOrderEditor(g, rect) {
     e.stopPropagation();
   };
   const onOutside = (e) => { if (e.target !== input) finish(true); };
-  // 本次 pointerdown 尚在 window capture 分发中，延后一拍挂外部点击监听，避免被同一次点击自己关掉
   const outsideTimer = setTimeout(() => document.addEventListener("pointerdown", onOutside, true), 0);
   const finish = (commit) => {
     if (closed) return; closed = true;
@@ -1290,7 +1284,6 @@ function installFoldHooks() {
       return res;
     };
   }
-  // 官方 _renderAllLinkSegments 在调用 renderLink 之前就用 startPos/endPos 计算 link_bounding
   // 并与 margin_area 做视口裁剪；放大视窗后，被隐藏成员节点的原始端点会落到可视区外，
   // 连线在到达 renderLink 前就被整条跳过。必须在裁剪前先把端点重路由到折叠栏。
   if (typeof proto._renderAllLinkSegments === "function") {
@@ -1410,14 +1403,9 @@ function installPersistence() {
 }
 
 /* ----- 复制粘贴：背板随选中节点一起 Ctrl+C/V -----
- * 根因（ComfyUI 1.61 前端源码实证）：Ctrl+C 监听 document 的 copy 事件、Ctrl+V 监听 document 的
- * paste 事件，直接调模块函数 copyToCanvasClipboard / pasteFromCanvasClipboard，
- * 根本不走 LGraphCanvas.copyToClipboard / _pasteFromClipboard —— 挂在那两个方法上的旧 hook 是死代码。
- * 新方案：document copy(capture) 写旁路（选中节点 pos + 相交背板 + minPos）；document paste(capture)
- * 记粘贴前节点 id 集合，ComfyUI 同步插入完成后按 dx=graph_mouse-minX 还原背板坐标，
- * 用「粘贴前后节点 id 差集 + 目标位置」重映射折叠成员 id。右键菜单 Paste 走
- * canvas.pasteFromClipboard，用 _pasteFromClipboard hook 兜底（两条路径共享同一旁路 + 重建函数）。
- * 纯函数 hxdNodeBounds / hxdBackdropClipboardCapture / hxdBackdropClipboardRestore 供离线测试抽取。
+ * document copy(capture) 写旁路（选中节点 pos + 相交背板 + minPos）；
+ * document paste(capture) 按 dx=graph_mouse-minX 还原背板坐标，并按粘贴前后
+ * 节点 id 差集重映射折叠成员 id。右键菜单 Paste 走 _pasteFromClipboard hook 兜底。
  */
 const CLIP_KEY = "hxd.backdrop.clipboard.v2";
 // 旁路必须用 localStorage：sessionStorage 按浏览器标签页隔离，复制到另一个页面时读不到。
@@ -1440,7 +1428,6 @@ function hxdNodeBounds(n) {
   return { x: n.pos[0], y: n.pos[1] - titleH, w: n.size?.[0] || 0, h };
 }
 
-// 递归收集背板树：坐标完全包含（项目既有 containsBox 判定，与层级/拖拽一致），
 // foldGroups 显式引用兜底（折叠态下坐标可能已变）。大背板里的小背板必须跟着一起复制，
 // 否则粘贴后只剩外层空壳、子背板的颜色和 MD 文字全丢。
 function collectBackdropTree(root, groups) {
@@ -1554,7 +1541,6 @@ function hxdBackdropClipboardRestore(payload, dx, dy, beforeIds, allNodes, newId
 }
 
 // 粘贴完成后重建背板（Ctrl+V 与右键菜单 Paste 共用）。
-// beforeIds 必须在 ComfyUI 插入节点之前捕获，才能区分新旧节点。
 function hxdRestoreBackdropAfterPaste(beforeIds) {
   const raw = localStorage.getItem(CLIP_KEY);
   if (!raw) return;
@@ -1599,7 +1585,6 @@ function hxdCopyCapture(e) {
     if (payload) {
       // 自己把要复制的节点序列化（写 localStorage）并把 serialized 串存进旁路。
       // paste 时用 canvas._deserializeItems 同步插回，完全不依赖 ComfyUI 的 paste 时序
-      // （1.62 的 usePaste 优先读 text/html metadata，而 copyToClipboard 不写它）。
       const byId = new Map(all.map((n) => [String(n.id), n]));
       const ids = payload.nodeIds || (payload.nodes || []).map((m) => m.id);
       const items = ids.map((id) => byId.get(id)).filter(Boolean);
@@ -1622,7 +1607,6 @@ function hxdPasteCapture(e) {
   let p = null;
   try { p = JSON.parse(raw); } catch (_e) {}
   if (!p || !clipboardStillMatches(p)) { localStorage.removeItem(CLIP_KEY); return; }
-  // 完全接管本次 paste：阻止 ComfyUI 的 usePaste（bubble）再按 text/html metadata
   // 或它自己的 localStorage 快照插一遍节点（那会插错内容或插两次）。
   e.preventDefault(); e.stopImmediatePropagation();
   const before = new Set((curGraph()?._nodes || []).map((n) => String(n.id)));
@@ -1674,7 +1658,6 @@ function notePageRect(g) {
 function openMdEditor(g) {
   const prev = document.getElementById("hxd-backdrop-md-editor");
   if (prev) prev.remove();
-  // 先撑高背板，保证编辑框完整落在背板内（原来 g.h 可能只有 MIN_H=120，编辑框溢出底部 → 脱节）
   const needH = noteNeedH(g);
   if (g.h < needH) { g.h = needH; markChanged(); }
   const box = notePageRect(g);
@@ -1821,7 +1804,6 @@ function openTitleEditor(g) {
     e.stopPropagation();
   };
   const onOutside = (e) => { if (e.target !== input) finish(true); };
-  // 本次 pointerdown 尚在 window capture 分发中，延后一拍挂外部点击监听
   outsideTimer = setTimeout(() => {
     if (!closed) window.addEventListener("pointerdown", onOutside, true);
   }, 0);
@@ -2020,7 +2002,6 @@ function onDownCore(e, c) {
     }
   }
   // 点空白 / 节点 → 取消我们的背板选中（不影响 ComfyUI 节点交互）。
-  // 若点节点时残留背板选中，按 Delete 会先触发我们的删除并截断官方删除，表现为「删节点先删背板」。
   if (_selectedIds.size) { _selectedIds.clear(); _selectedId = null; repaint(); }
 }
 function onMove(e) {
@@ -2255,7 +2236,6 @@ app.registerExtension({
   // Ctrl+G：走 ComfyUI 命令 + 快捷键注册（可在设置里重绑、冲突可见），同时保留
   // window capture 兜底抢占（防止落到官方 Group selected nodes）。
   // 不注册 keybindings：Pixaroma 与官方都占用 g，注册会报 "Keybinding on g already exists"。
-  // Ctrl+G 完全由下面的 window capture 兜底抢占（已验证可靠）。
   commands: [{
     id: "HXD.Backdrop.GroupSelected",
     label: "HXD Backdrop: 框选节点生成背板",
@@ -2384,7 +2364,6 @@ function bootBackdrop() {
   document.addEventListener("litegraph:canvas", onLitegraphDoubleClick, true);
   window.addEventListener("keydown", onKeyDown, true);
   window.addEventListener("blur", () => { if (_drag) { _drag = null; stopWin(); } });
-  // 兜底：残留的工厂节点自动转成背板
   setTimeout(() => {
     try {
       const leftovers = (app.graph?._nodes || []).filter((n) => NODE_NAMES.includes(n?.type) && hasXY(n?.pos));

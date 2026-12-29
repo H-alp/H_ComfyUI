@@ -4,10 +4,7 @@
 // （MIT License · Copyright (c) 2023 Jordan Thompson / WASasquatch）。
 // 许可证全文见 licenses/ComfyUI-WAS-Node-Suite-LICENSE.txt。
 // 本文件为衍生作品，保留原算法：capture / fitSide / dedupe / reorder / link 修复 /
-// configure 恢复。HXD 改动：
 //   - 只服务 AnyIndexSwitchHXD 一个节点（源作按 GROWING 表处理数十种节点）；
-//   - minVisible 由源作默认 2 改为 1（未接入时只显示 1 个入口）；
-//   - 去掉 node_preview 的折叠预览（只影响菜单拖拽预览，不影响节点本身）；
 //   - 不 import 源插件的其它模块，独立可用。
 import { app } from "../../scripts/app.js";
 
@@ -15,7 +12,7 @@ const NODE_TYPE = "AnyIndexSwitchHXD";
 const SLOT_NAMES = Array.from({ length: 26 }, (_, i) => `input_${String.fromCharCode(97 + i)}`);
 const MIN_VISIBLE = 1;
 
-// —— 以下为 grow_sockets.mjs 核心（仅 inputs 侧需要，保留 link 修复）——
+// —— grow_sockets 核心（inputs 侧）——
 
 function wired(node, slot) {
   if (!node || slot === undefined || slot < 0) return false;

@@ -133,7 +133,6 @@ export function normRect(r) {
 /**
  * 把新几何（rect，可能是反向框）合并进现有框，只覆盖 x/y/w/h，
  * 保留 type / text / desc / color。resize/move 落盘必须走这里——
- * 直接 `box = normRect(rect)` 会抹掉类型与文字（历史 bug）。
  */
 export function mergeRect(box, rect) {
   return { ...(box || {}), ...normRect(rect) };
@@ -186,7 +185,6 @@ export function hitTest(boxes, sel, rect, px, grab) {
   return { kind: "none" };
 }
 /**
- * 拖动几何：给定起始状态与当前比例坐标，算出本次 rect。
  * mode: draw / move / resize；resize 的 hd 含 n/s/e/w。
  */
 export function dragRect(mode, hd, start, startRect, p) {
@@ -286,7 +284,6 @@ export function jsonToBoxes(text, opts = {}) {
     catch (_) { return { boxes: [], warnings: ["JSON 解析失败：不是合法的 JSON 文本"] }; }
   }
   // MOSSImageLayoutPrompt 的输出是带元信息的对象：{summary,items,bbox_coord_space,bbox_format}。
-  // 必须在提取数组之前读走标志，否则 bbox 会被当成普通 0..1000 网格而缩到角落。
   let coordSpace = "", bboxFmt = "";
   if (data && !Array.isArray(data) && typeof data === "object") {
     coordSpace = typeof data.bbox_coord_space === "string" ? data.bbox_coord_space.toLowerCase() : "";

@@ -214,7 +214,6 @@ _ZH_DISPLAY_NAMES = {
 }
 NODE_DISPLAY_NAME_MAPPINGS.update(_ZH_DISPLAY_NAMES)
 
-# ComfyUI 1.59 前端"运行所选节点"把 partial_execution_targets 里的数字节点 ID
 # 以 number 提交，后端 validate_prompt 用字符串 key 比对 → 误判 prompt_no_outputs。
 # 在校验前统一转成字符串；离线导入（smoke test）无 server 时跳过。
 from .helpers.prompt_targets import normalize_partial_execution_targets as _normalize_targets

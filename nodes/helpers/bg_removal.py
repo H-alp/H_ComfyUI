@@ -324,7 +324,6 @@ def _load_bg_model(ckpt_path, image_size, force_cpu=False):
     # 准入判定与核心工厂一致：v1 / v2 两类标记任一命中即放行，其余交给
     # _PixaromaBgModel.load_sd() 里的官方工厂（工厂再返回 None 才报错）。
     # v2 / v2-lite 用 DINOv3 骨架，没有 v1 的 Swin 标记和 patch_embed 键，
-    # 旧版这里的 v1-only 检查会把官方已支持的 v2 变体全部误拒。
     if not any(marker in sd for marker in _BIREFNET_MARKERS):
         raise ValueError(
             f"背景移除：{os.path.basename(ckpt_path)} 不是受支持的 BiRefNet 模型"
@@ -510,7 +509,8 @@ def get_birefnet_inventory():
 def run_birefnet_on_pil(pil_image, model_id):
     """在 PIL 图像上运行某个 BiRefNet 变体，返回已抠出前景（背景透明）的 RGBA PIL 图像。
 
-    GPU OOM 时自动以逐级降低的内部分辨率重试（原生 -> 768 -> 512），若所有 GPU 尝试都失败，最终改用 CPU。这意味着低显存系统（如 6GB 显卡跑 BiRefNet Standard）仍能得到抠图，只是边缘略软（小分辨率下降）或慢很多（CPU 兜底）。重试链不会通过 unload_models 释放显存——该模式的过往尝试不可靠；本方案用更少显存或干脆换设备来绕开它。
+    GPU OOM 时逐级降低内部分辨率重试（原生 -> 768 -> 512），全部失败则改用 CPU；
+    低显存设备仍可抠图，代价是边缘略软或速度较慢。
 
     变体未安装或模型 ID 不是已知 BiRefNet 变体时抛 ValueError；所有重试路径（各分辨率 GPU + CPU）都失败时抛 RuntimeError。"""
     _need_birefnet()

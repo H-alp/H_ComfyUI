@@ -24,7 +24,6 @@ H_CROP_INFO = "H_CROP_INFO"
 
 CATEGORY = "⚙️ HXD/🎬 Composite"
 
-# 尺寸模式：下拉只暴露三档（删掉「强制尺寸(方形)」——画板已有 1:1 比例按钮，
 # 两者重复）。"原始尺寸(不缩放)" 为默认值，让旧工作流（无此 widget，补默认）输出零变化。
 # 旧工作流里若已存了 "强制尺寸(方形)"，仍走 _CROP_SIZE_MODE 的 force 分支，
 # 不因下拉删除而静默变成 raw；仅从可选列表移除，执行语义保留。
@@ -73,6 +72,30 @@ class _CropMixin:
         x1 = min(W, x0 + max(1, int(w)))
         y1 = min(H, y0 + max(1, int(h)))
         return m[:, y0:y1, x0:x1].contiguous()
+
+    @staticmethod
+    def _resolve_region_mask(mask, x, y, cw, ch, full_hw, fallback_hw, device=None):
+        """Resolve the paste mask source [1,ch,cw] float32, shared with InpaintStitch.
+
+        A full-frame mask (H,W) is cropped at (x,y); a crop-box mask (InpaintCrop
+        mask / raw_mask, or H_Painter.mask on the cropped image) is bilinearly
+        resampled to (ch,cw) in float32 so feather gradients survive.
+        """
+        if not isinstance(mask, torch.Tensor):
+            return _CropMixin._default_mask(ch, cw, device)
+        m = mask.detach().to("cpu", torch.float32).clamp(0.0, 1.0)
+        if m.dim() == 4:
+            m = m[:, 0] if m.shape[1] == 1 else m[..., 0]
+        if m.dim() == 3:
+            m = m[0]
+        if m.dim() != 2:
+            return _CropMixin._default_mask(ch, cw, device)
+        if m.shape == (int(full_hw[0]), int(full_hw[1])):
+            return _CropMixin._crop_mask(m, x, y, cw, ch, (ch, cw), device)
+        if m.shape != (ch, cw):
+            m = F.interpolate(m[None, None], size=(ch, cw), mode="bilinear",
+                              align_corners=False)[0, 0]
+        return m[None, ...].contiguous()
 
     @staticmethod
     def _resize_bhwc(t, target_w, target_h):
@@ -256,7 +279,7 @@ class Uncrop(_CropMixin):
             for cand in (mask, crop_info.get("mask")):
                 if not isinstance(cand, torch.Tensor):
                     continue
-                cut = self._crop_mask(cand, x, y, cw, ch, (ch, cw))
+                cut = self._resolve_region_mask(cand, x, y, cw, ch, (H, W), (ch, cw), base.device)
                 base_alpha = cut[0].detach().cpu().float().numpy()
                 break
         if base_alpha is None:
@@ -307,11 +330,9 @@ class Uncrop(_CropMixin):
         else:
             bm = torch.zeros((1, H, W), dtype=torch.float32)
         out_mask = bm.clone()
-        if isinstance(mask, torch.Tensor):
-            region_mask = self._crop_mask(mask, x, y, cw, ch, (ch, cw)).detach().to("cpu", torch.float32)
-            sa = a_np.detach().to("cpu", torch.float32)
-            cur = out_mask[:, y:y + ch, x:x + cw]
-            out_mask[:, y:y + ch, x:x + cw] = region_mask[None, ...] * sa + cur * (1.0 - sa)
+        # 与 InpaintStitch 同口径：拼接区直接铺最终 paste alpha（已含 mask_grow /
+        # 羽化 / 整块裁剪回退），保证接入 H_Painter 或 raw_mask 时逐像素保真。
+        out_mask[:, y:y + ch, x:x + cw] = a_np.detach().to("cpu", torch.float32)[None, ...]
         out_mask = out_mask.clamp(0.0, 1.0).to(out.device)
         if out_mask.shape[0] == 1 and out.shape[0] > 1:
             out_mask = out_mask.repeat(out.shape[0], 1, 1)

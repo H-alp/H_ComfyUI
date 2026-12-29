@@ -95,7 +95,6 @@ function ensureCSS() {
   document.head.appendChild(s);
 }
 
-// 1.59+ setValue 形态：只传 { node } 会抛，内部已调 callback，勿重复调。
 function setWidgetValue(widget, node, value) {
   if (!widget) return;
   if (typeof widget.setValue === "function") {

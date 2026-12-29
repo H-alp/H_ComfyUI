@@ -8,10 +8,7 @@ licenses/nuke-nodes-comfyui-LICENSE.txt。相对上游的改动：
   2. 不做 A->B 拉伸：输出画布恒由 B（背景）决定，A 只作为前景居中贴入 B，
      不缩放、不撑大画布，超出 B 的部分裁掉；这样 H_Transform 的位移不会被插值拉伸；
   3. 经 panel_ui 回传 A/B 的固定名源图供前端画板叠加预览；
-  4. v0.8.5：画板收进「高级 ▾」默认隐藏；operation 补齐 Nuke 的
-     from / conjoint-over / disjoint-over / geometric；
-  5. v0.8.6：输出不再 clamp(0,1)，保留 Nuke 浮点范围（负值/超界值），
-     由保存/显示端各自 clip。
+  4. 输出不做 clamp(0,1)，保留 Nuke 浮点范围，由保存/显示端各自 clip。
 """
 import logging
 
@@ -23,8 +20,7 @@ from .helpers.panel_source import panel_ui
 logger = logging.getLogger(__name__)
 
 OPERATIONS = [
-    # Nuke Merge operation 全集（下划线对应 UI 的连字符）。
-    # from / conjoint-over / disjoint-over / geometric 为 v0.8.5 补齐项。
+    # Nuke Merge operation 全集（下划线对应 UI 的连字符）
     "over", "under", "plus", "minus", "from", "multiply", "screen", "overlay",
     "soft_light", "hard_light", "color_dodge", "color_burn", "darken",
     "lighten", "difference", "exclusion", "conjoint_over", "disjoint_over",

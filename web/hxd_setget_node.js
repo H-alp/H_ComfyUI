@@ -1012,11 +1012,9 @@ app.registerExtension({
 
 // ---------------------------------------------------------------------------
 // HXD 条件注册守卫
-// 本文件是 KJNodes setgetnodes.js 的原样复制（注册名 SetNode/GetNode 保持不变，
-// 以兼容既有工作流）。若用户已装 KJNodes 或任何插件注册了同名节点，则本文件
-// 的全部扩展整体跳过——避免同名 registerNodeType 覆盖造成"抵消"，也不增加
-// 重复节点负担。判定放在钩子执行时（此时对方已在 registerCustomNodes 阶段完成
-// 注册），而非模块加载时。
+// 注册名 SetNode/GetNode 保持不变以兼容既有工作流；若其他插件已注册同名节点，
+// 本文件全部扩展跳过，避免 registerNodeType 覆盖抵消。判定放在钩子执行时，
+// 此时对方已在 registerCustomNodes 阶段完成注册。
 // ---------------------------------------------------------------------------
 export function hxdSetGetAlreadyInstalled(registryOverride) {
     // 浏览器运行时不传参：首次判定后缓存，5 个扩展共享同一结果。
@@ -1850,7 +1848,6 @@ app.registerExtension({
 
 // ---------------------------------------------------------------------------
 // region UI: slot connection menu（照搬 KJNodes web/js/contextmenu.js 的这部分）
-// 之前只复制了 setgetnodes.js，漏掉本文件，导致拖线上下文菜单没有 Add SetNode/GetNode。
 // 同样套用"已装 KJNodes 则整体跳过"守卫，避免与 KJ 自己的注入重复。
 // ---------------------------------------------------------------------------
 app.registerExtension({

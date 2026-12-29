@@ -9,12 +9,12 @@
 对应点两条来源：
   * 手动点：points_json（与 H_ManualAlign / H_ImageAlign manual 同格式，
     键 "2"，src=待对齐图坐标、dst=参考图坐标）优先，达到 min_points 时
-    只用手动点，尊重用户意图。
+    只用手动点。
   * 光流：Farneback 在参考图↔待对齐图上自动取点（梯度/限幅/前后向一致性
     三道过滤），点数不足或 use_flow 时补足。
 
 公开标准算法自研（TPS / Farneback），无商业许可负担；纯计算节点，零前端。
-铁律：连线输入恒 None / 脏 JSON 一律兜底不抛异常，避免 NaN 触发全图重跑。
+连线输入恒 None / 脏 JSON 一律兜底不抛异常，避免 NaN 触发全图重跑。
 """
 import json
 
@@ -93,7 +93,6 @@ class HDeformWarp:
         if (not isinstance(reference, torch.Tensor) or reference.numel() == 0 or
                 not isinstance(target, torch.Tensor) or target.numel() == 0):
             diag["reason"] = "empty_input"
-            # 铁律：原样返回输入（None 就是 None），下游 Node 自行判空跳过。
             any_t = reference if isinstance(reference, torch.Tensor) else (
                 target if isinstance(target, torch.Tensor) else None)
             zeros = torch.zeros((1, 1, 1), dtype=torch.float32,

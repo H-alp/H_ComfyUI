@@ -737,7 +737,6 @@ function createEditor(node) {
   };
 
   // 实时刷新：仅由「用户主动编辑」调用（拖手柄松手 / 复位）。
-  // 铁律：绝不订阅 executed/execution_success 来触发它——那会形成
   //   「执行→提交→再执行」自激风暴。图源刷新仍走 watchPanelSource 被动只读。
   // 防抖：拖拽 finish 会连续写回，合并为最后一次提交；runBusy 由 runWorkflowOnce 去重。
   const requestAutoRun = () => {

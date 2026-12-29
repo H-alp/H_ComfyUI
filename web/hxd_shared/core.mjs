@@ -40,7 +40,6 @@ export function chainCallback(proto, name, fn) {
   };
 }
 
-// One toast for every HXD message. Toast API takes an object in 1.59+;
 // a frontend without one gets the console instead, and this never throws.
 export function showToast({ detail, severity = "info", summary = "HXD", life = 3000 } = {}) {
   try {

@@ -17,9 +17,6 @@ import {
 } from "./hxd_shared/layout_bbox.mjs";
 
 // JSON 导入解析：刻意内联在此、不从 layout_bbox.mjs 静态导入 jsonToBoxes。
-// 原因：ESM 命名导入若在缓存的旧版 mjs 里找不到导出，会导致整块扩展脚本不执行
-// （画板、按钮全消失）。这里只依赖旧版 mjs 早已存在的 normRect/parseColor/MAX_*，
-// 所以新旧缓存都能加载。逻辑与 mjs 的 jsonToBoxes 保持逐字一致，测试锁定两者。
 const IMPORT_KEYS = ["boxes", "elements", "layout", "layoutBoxes", "layout_boxes", "regions", "items"];
 const _impNum = (v) => {
   if (typeof v === "boolean" || v === null || v === undefined || v === "") return null;
@@ -358,12 +355,9 @@ function createEditor(node) {
   function button(label, title) {
     const b = document.createElement("button"); b.type = "button"; b.textContent = label; b.title = title; return b;
   }
-  // v0.7.6：导入 JSON 按钮暂时隐藏。
-  // 根因：点导入时若画布尺寸不可信（width/height 接了上游且无执行回传），
   // ensureRealSize() → runWorkflowOnce() → app.queuePrompt({queueNodeIds: 下游所有输出节点})，
   // 会把画板下游的反推/生图等重型节点一路跑到最后一个输出节点。
   // 当前 partial execution 语义下无法"只取尺寸不跑下游"，故先隐藏；已有"接入 layout json 自动添加"路径可用。
-  // 恢复方式：把下面改成 false（按钮创建/接线/弹层函数全部保留，随时可恢复）。
   const HIDE_IMPORT_BTN = true;
   const addBtn = button("＋ 框", "在画布中央新增一个框");
   const importBtn = button("导入 JSON", "粘贴 / 选择带布局的 JSON，自动生成框（官方 element 与本节点 boxes 都支持）");
@@ -469,7 +463,7 @@ function createEditor(node) {
   state.nodeRef = node;   // configure 延后回读用（onNodeCreated 早于 configure）
   state.renderList = () => renderList();
 
-  /* ---- 列表排序纯函数（内联：绝不新增 mjs 静态导出，防旧缓存整块失效）----
+  /* ---- 列表排序纯函数 ----
    * from = 被拖框原索引，to = 目标索引（插入到该位）。顺序影响 id/<obj_N>/
    * character_boxes 序号，故拖动后必须 writeState + 重绘（编号与自动色都按新位置重排）。
    */
@@ -792,14 +786,11 @@ function createEditor(node) {
     hInput.title = "MOSS 输出 bbox 时用的画布高";
     const mul = document.createElement("span"); mul.textContent = "×";
     const sizeSrc = document.createElement("span"); sizeSrc.className = "hxd-lb-import-size-src";
-    // 尺寸来源优先级：本次执行回传 > node.properties 里上次执行存下的 > widget 残留值。
     // widget 接了上游连线后显示的是默认 1024，用它还原中心化坐标必变形，
     // 故这种情况必须醒目标红，提示先运行或手填。
     const saved = node.properties?.hxdCanvasSize;
     const widgetW = Number(node.widgets?.find((w) => w.name === "width")?.value) || 1024;
     const widgetH = Number(node.widgets?.find((w) => w.name === "height")?.value) || 1024;
-    // width/height 接上游连线时，widget 只是残留 1024；此时 properties 里存下的尺寸
-    // 也可能是上次用残留值导入时确认的错误值，绝不能当"可信执行尺寸"直接用于还原。
     const wiredDims = (node.inputs || []).some((i) =>
       (i.name === "width" || i.name === "height") && i.link != null);
     let defW, defH, srcText, reliable;
@@ -817,7 +808,6 @@ function createEditor(node) {
     } else {
       defW = widgetW; defH = widgetH;
       if (wiredDims) {
-        // 接上游却无执行回传也无存值：widget 是残留 1024，必须自动校准
         srcText = "⚠ width/height 接了上游，此处是残留 1024——导入时自动校准；也可手填真实尺寸";
         reliable = false;
       } else {
@@ -876,7 +866,6 @@ function createEditor(node) {
     goBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
     let autoRunTried = false;  // 自动取尺寸只试一次，避免执行失败/未回传时反复自激
     let sizeWaiters = [];      // 等真实尺寸的回调队列（打开取尺寸/点导入都挂这里，取到后统一执行）
-    // 把 executed 回传的真实画布宽高回填到输入框（接上游时 widget 是残留 1024，绝不用于还原）。
     const fillRealSize = () => {
       if (!(state.canvasW > 0 && state.canvasH > 0)) return false;
       wInput.value = String(state.canvasW);
@@ -930,7 +919,6 @@ function createEditor(node) {
       // （用背景尺寸还原框会缩到中间且比例错）。
       const imgW = Math.max(64, Math.min(16384, Number(wInput.value) || 1024));
       const imgH = Math.max(64, Math.min(16384, Number(hInput.value) || 1024));
-      // 记住本次确认的画布尺寸（含用户手填的），下次导入优先用它。
       node.properties = node.properties || {};
       node.properties.hxdCanvasSize = { w: imgW, h: imgH };
       state.canvasW = imgW; state.canvasH = imgH;
@@ -953,7 +941,6 @@ function createEditor(node) {
       msg.className = "hxd-lb-import-msg ok";
     });
     // 弹层一打开就自动取真实画布尺寸并回填宽高框——用户不用手填、也不用先手动运行一次。
-    // 已有可信尺寸则不跑；接上游且只看得到残留 1024 时，自动局部执行一次拿真实回传。
     ensureRealSize();
     area.focus();
   }
@@ -1153,11 +1140,9 @@ function createEditor(node) {
     scheduleRefresh(state, () => state.refresh());
   }, ["background", "image", "图像", "背景"], (inc, canvas) => {
     // 画布尺寸随 executed 回传（值=执行时 width/height 入参，接上游连线时为真实值 768×1536，
-    // 而非 widget 残留的 1024、也非背景图尺寸）。导入 JSON 还原中心化坐标必须用这个值。
     if (canvas && Number(canvas.width) > 0 && Number(canvas.height) > 0) {
       state.canvasW = Number(canvas.width); state.canvasH = Number(canvas.height);
       // 持久化到 properties（随工作流序列化）：刷新页面后 state 重置，但这里仍读得到，
-      // 避免导入弹层退回 widget 残留的 1024 导致中心化坐标还原变形。
       node.properties = node.properties || {};
       node.properties.hxdCanvasSize = { w: state.canvasW, h: state.canvasH };
       syncPortLabels();
@@ -1423,7 +1408,6 @@ app.registerExtension({
       return result;
     };
     // configure 晚于 onNodeCreated：框从 node.properties 恢复，延后一帧重建列表与背景。
-    // 关键兜底：若 onNodeCreated 已错过（扩展注册晚于节点创建/旧标签残留），这里补建画板，
     // 否则节点只剩后端 schema 的 width/height 两个 widget。
     const configured = nodeType.prototype.onConfigure;
     nodeType.prototype.onConfigure = function () {

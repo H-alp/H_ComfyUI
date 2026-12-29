@@ -54,7 +54,6 @@ def _is_local(request) -> bool:
 # 会话级临时授权：贴入路径 → 点「浏览图片」→ 一次性浏览选图，不写白名单。
 #
 # 信任模型：把路径贴进 path 控件、再手动点浏览按钮，本身就是一次人类确认，
-# 与 +Folder 在 OS 对话框里点确定同构（区别在于不持久化、不进左侧列表）。
 # 只有本机请求能领取授权（远程 UI 贴的是它自己机器的路径，本机也读不到）。
 # 集合只在进程内存里，ComfyUI 重启即失效——符合「一次性选图」的预期。
 # 任何读取路由都先过 prescreen（UNC 拦截），临时授权不放宽这一条。
@@ -148,7 +147,7 @@ def _make_thumb(full):
 def _native_folder_dialog(start_path):
     """弹出系统原生文件夹选择框，返回所选路径或空串（Windows/macOS/Linux）。"""
     if not _DIALOG_LOCK.acquire(blocking=False):
-        return ""  # 已有对话框在开
+        return ""
     try:
         import sys
         if sys.platform == "win32":
@@ -206,7 +205,7 @@ def _native_folder_dialog(start_path):
                 args.append(start_path)
             out = subprocess.run(args, capture_output=True, text=True, timeout=300)
             if out.returncode != 0:
-                return ""  # 用户取消（-128）或对话框失败
+                return ""
             return (out.stdout or "").strip().rstrip("/") or "/"
         # Linux：按可用性依次尝试 zenity / yad / kdialog，全部 list 传参不拼命令。
         import shutil
@@ -225,7 +224,7 @@ def _native_folder_dialog(start_path):
             if out.returncode != 0:
                 return ""  # 用户取消
             return (out.stdout or "").strip()
-        return ""  # 无可用对话框工具；dialog_available() 此时应为 False
+        return ""
     except Exception as e:
         print("[HXD] folder dialog failed:", e)
         return ""
@@ -350,8 +349,6 @@ async def hxd_folder_list(request):
     """列出 ?path= 目录里的子目录与图片。?recursive=1 递归。"""
     folder = request.query.get("path", "")
     recursive = request.query.get("recursive", "0") == "1"
-    # prescreen 必须在任何文件系统调用之前（Windows UNC 会泄露 NTLM hash）；
-    # 白名单之外还放行本次会话由贴路径+浏览领到的临时目录。
     if not _prescreen(folder) or not _allowed_or_session(folder):
         return web.json_response(
             {"ok": False, "message": _denied(folder), "denied": True, "dirs": [], "files": []},
@@ -374,7 +371,6 @@ async def hxd_folder_thumb(request):
     """给 ?path= 目录下 ?file= 的图片生成缩略图 JPEG。"""
     folder = request.query.get("path", "")
     rel = request.query.get("file", "")
-    # 顺序：prescreen → 白名单/会话授权 → 相对路径校验，全在 isdir/realpath 之前
     if not _prescreen(folder) or not _allowed_or_session(folder) or _rel_rooted(rel):
         return web.Response(status=403)
     if not folder or not rel or not os.path.isdir(folder):
@@ -406,7 +402,6 @@ async def hxd_folder_pick(request):
     if not _pg.dialog_available():
         return web.json_response({"ok": False, "unavailable": True})
     start = request.query.get("path", "")
-    # 起始目录必须已被允许，否则对话框会停在攻击者指定的目录上诱导点确定
     if not (_prescreen(start) and _allowed(start)):
         start = ""
     try:
@@ -469,7 +464,6 @@ async def hxd_folder_locate(request):
     except Exception:
         data = {}
     raw = str(data.get("path", ""))
-    # prescreen 必须在 _open_folder_target 的任何文件系统调用之前
     if not _pg.prescreen_folder_field(raw):
         return web.json_response(
             {"ok": False, "message": _denied(raw), "denied": True}, headers=_NO_STORE

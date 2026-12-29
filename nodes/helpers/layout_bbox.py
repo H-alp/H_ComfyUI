@@ -1,8 +1,7 @@
 """H_layoutBBox 的纯函数层：状态解析、boxes 载荷、标注预览。
 
-从 ComfyUI-Pixaroma 的 _layout_boxes_helpers.py 移植其经过验证的部分
-（parse_state 的健壮 rails、render_preview 的标注绘制），改为本项目的
-boxes 输出（供提示词拼装），去掉 FLUX.3 elements 那套。
+从 ComfyUI-Pixaroma 的 _layout_boxes_helpers.py 移植状态解析与标注绘制，
+输出 boxes 供提示词拼装。
 
 纯 Python + Pillow + numpy，不 import torch / ComfyUI，离线可测。
 MIT 衍生声明见 licenses/ComfyUI-Pixaroma-LICENSE.txt。
@@ -101,7 +100,7 @@ def parse_state(raw):
 
     永不抛异常：读不懂的东西一律丢弃。坐标原样保留（不在这一步 clamp），
     _norm_fraction / render_preview 各自 clamp，先 clamp 会挪动越界的框。
-    None 兜底是 1.59 铁律：验证阶段 hidden 取不到值会被传 None。
+    验证阶段 hidden 取不到值会被传 None。
     """
     data = raw
     if isinstance(raw, (bytes, bytearray)):
@@ -218,7 +217,7 @@ def json_to_boxes(raw, max_boxes=MAX_BOXES, img_w=None, img_h=None):
     {boxes|elements|layout|layoutBoxes|layout_boxes|regions|items:[...]} 包装。
     img_w/img_h 为生成时画布尺寸（还原中心化坐标用），缺省 1024。
     输出字段与 parse_state 一致，可直接喂 build_boxes / build_elements / render_preview。
-    1.59 铁律：永不抛异常，脏输入返回空 boxes + warnings，由前端提示。
+    永不抛异常，脏输入返回空 boxes + warnings，由前端提示。
     """
     warnings = []
     data = raw

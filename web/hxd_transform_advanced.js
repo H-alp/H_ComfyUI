@@ -5,7 +5,6 @@
 // 所有 widget 仍在原位置参与序列化与执行，故 H_Merge 画板的 writeTransform
 // 与实时刷新监听不受 hidden 影响。
 //
-// 依据（ComfyUI 1.59 前端源码，沿用 hxd_image_sharpen.js 的已验证做法）：
 //   - BaseWidget.hidden 官方 getter/setter，写 _visibility.suppression.byExtension；
 //   - widget.serialize === false 的按钮不占 widgets_values 位置，插在 scale 之后不影响回填；
 //   - hidden 的 widget 不绘制、不占行，_arrangeWidgets 自动重排并收缩节点高度；

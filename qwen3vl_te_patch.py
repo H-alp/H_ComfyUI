@@ -534,7 +534,7 @@ def _patch():
     orig = cls.load_patcher
     if not getattr(orig, "_qwen3vl_te_patched", False):
         cls.load_patcher = _make_load_patcher(orig, loader_mod)
-        # 仅本次真正打补丁时输出，避免与独立安装的同款补丁重复刷日志（成功标志文本保持不变）
+        # 仅在真正打补丁时输出，避免与独立安装的同款补丁重复刷日志
         logging.info(f"{TAG} ComfyUI-GGUF patched (qwen_image / ideogram4 / boogu / flux3 text encoders + Qwen-Image-2.1 DiT detection).")
 
     # Qwen3.5 GGUF 文本编码器：nodes.py 在 import 时已把 gguf_clip_loader 绑定到

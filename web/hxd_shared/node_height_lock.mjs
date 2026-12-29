@@ -1,9 +1,7 @@
 // HXD 通用节点高度锁：高级折叠收起后压回 node.size，消除底部虚高空白。
-// 独立模块 URL 避免旧缓存 .mjs 缺导出导致依赖它的扩展整块加载失败。
 
 /**
  * 纯函数：按节点当前可见 widget 计算真实内容高度。
- * litegraph 布局只允许 contentHeight 撑高 node.size、收起后不会缩回，旧 size 残留成底部空白。
  * 若 _arrangeWidgets 已给出 widget.y，直接取最后一个可见行底边（含标题与输入槽偏移）；
  * 否则按可见行 computeSize 求和并补标题/输入槽开销（Vue/Nodes 2.0 首帧兜底）。
  */

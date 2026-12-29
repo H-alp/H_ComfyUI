@@ -37,10 +37,7 @@ class FreeVRAMNode:
         return {
             "required": {
                 "anything": (ANY, {"tooltip": "任意输入，原样透传；用于把本节点串入工作流"}),
-                # 节点内的布尔勾选控件（ComfyUI 1.59 的 useBooleanWidget 画
-                # addWidget('toggle')，直接在节点上点击即可切换）。
-                # 不要加 forceInput：那会把它们变成左侧输入插槽，必须再接一个
-                # 布尔节点才能控制，反而麻烦。
+                # 节点内勾选控件
                 "free_vram": ("BOOLEAN", {
                     "default": True,
                     "tooltip": "节点内勾选：卸模型 + 清节点缓存(e.reset) + gc，等同核心 Free model and node cache",

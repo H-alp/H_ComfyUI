@@ -101,7 +101,6 @@ def _strip_text_echo(desc: str, text: str) -> str:
     if not needle or needle not in value:
         return value
     value = value.replace(needle, "")
-    # 清理剔除后残留的连接标点/空白
     value = re.sub(r"[\s,，、:：;；]+$", "", re.sub(r"^[\s,，、:：;；]+", "", value))
     return value.strip()
 
@@ -157,7 +156,6 @@ def _sanitize(elements, width: int, height: int, clean: bool):
         item = dict(el)
         text = str(item.get("text") or "")
         desc = _strip_text_echo(item.get("desc"), text)
-        # 翻译会覆盖 desc；这里只在本地层做样式词归一化，不增删语义
         item["desc"] = _localize_style(desc)
         # text 字段：原样保留，一行未动
         cleaned.append(item)
@@ -237,7 +235,7 @@ class HMossImageLayoutPrompt:
     DESCRIPTION = (
         "MOSS-Image 布局提示词（带清洗/翻译/增强）。输出与官方 MOSSImageLayoutPrompt 完全同构，"
         "可直接替换。清洗只体检不改写要渲染的文字；翻译把描述转英文术语；增强为可选受控词表。"
-        "铁律：text 字段逐字保留，任何开关都不改它。"
+        "text 字段逐字保留，任何开关都不改它。"
         "另把生成宽高原样透传为 width/height 出口，下游无需绕回上游取值。"
     )
     CATEGORY = "⚙️ HXD/📝 Prompt"

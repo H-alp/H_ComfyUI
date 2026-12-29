@@ -1,8 +1,7 @@
 """图生图裁剪 / 图生图拼接 —— 从 Pixaroma Inpaint Crop/Stitch 逻辑重写。
 
 mask 优先用面板画的（input/MaskTemp/<节点id>.png），未画或全黑时回退上游 MASK 输入——
-与原版 resolve_inpaint_mask(disk_mask, upstream_mask) 语义一致。
-兼容旧版 temp 根目录的裸文件名路径。
+与 resolve_inpaint_mask(disk_mask, upstream_mask) 语义一致，兼容裸文件名路径。
 复用 helpers/inpaint_geom.py 的几何与混合算法；类型载体 H_CROP_INFO 与 crop.py 共用。
 """
 import os
@@ -15,7 +14,7 @@ except Exception:
     folder_paths = None
 
 from .crop import Crop as _CropShared
-from .helpers.inpaint_geom import apply_inpaint_crop, stitch_back, resolve_seam, H_CROP_INFO
+from .helpers.inpaint_geom import apply_inpaint_crop, stitch_back, resolve_seam, H_CROP_INFO, mask_to_np, resize_mask_np
 
 CATEGORY = "⚙️ HXD/🎬 Composite"
 
@@ -80,7 +79,6 @@ class InpaintCrop:
                 "image": ("IMAGE", {}),
                 # size_mode/target/multiple 置于本组末尾，与 H_Image_Crop 一致
                 # （都紧贴画板上方）；crop() 签名顺序不影响执行（按参数名传 kwargs）。
-                # 旧工作流 widgets_values 的顺序迁移由前端 onConfigure 钩子负责
                 # （见 web/hxd_inpaint_canvas.js::migrateLegacyWidgetsValues）。
                 "context_px": ("INT", {"default": 24, "min": 0, "max": 1024, "step": 1}),
                 "mask_grow": ("INT", {"default": 4, "min": 0, "max": 256, "step": 1}),
@@ -93,13 +91,10 @@ class InpaintCrop:
                 "multiple": ([8, 16, 32, 64], {"default": 8}),
             },
             "optional": {
-                # 上游 MASK 改为可选：节点内嵌画板自己就能产蒙版，不必再连 MASK
-                # 输入（原来 required 会导致局部预览/单独 Run 时 prompt 校验报
                 # "Required input is missing: mask"）。连了则作为画板未画时的回退，
                 # 旧工作流的连线照旧生效；两者都没有时几何层按整图处理。
                 "mask": ("MASK", {}),
                 # 面板画的 mask 相对路径：MaskTemp/<文件>（input/MaskTemp 下）；
-                # 留空则完全沿用上游 MASK。旧版 temp 裸文件名仍兼容。
                 # 放在 optional 末尾，旧工作流缺省时自动补 ""，不扰动既有 widget 顺序。
                 "hxd_mask_path": ("STRING", {"default": ""}),
                 # 四边独立上下文（子参数）：-1 = 跟随全局 context_px（默认，即四边等扩）；
@@ -120,8 +115,8 @@ class InpaintCrop:
             },
         }
 
-    RETURN_TYPES = ("IMAGE", "MASK", H_CROP_INFO, "INT", "INT")
-    RETURN_NAMES = ("image", "mask", "crop_info", "width", "height")
+    RETURN_TYPES = ("IMAGE", "MASK", H_CROP_INFO, "INT", "INT", "MASK")
+    RETURN_NAMES = ("image", "mask", "crop_info", "width", "height", "raw_mask")
     FUNCTION = "crop"
     CATEGORY = CATEGORY
 
@@ -145,6 +140,11 @@ class InpaintCrop:
             "ctx_top": int(ctx_top), "ctx_bottom": int(ctx_bottom),
             "ctx_left": int(ctx_left), "ctx_right": int(ctx_right),
         }
+        # 全幅原始蒙版：按原图尺寸对齐并应用 invert_mask，不做二值化/膨胀/模糊。
+        raw = mask_to_np(eff_mask, int(image.shape[1]), int(image.shape[2]))
+        if bool(invert_mask) and eff_mask is not None:
+            raw = 1.0 - raw
+
         sb = params["blend"]
         try:
             img_t, mask_t, crop_info, ow, oh = apply_inpaint_crop(image, eff_mask, params)
@@ -152,10 +152,19 @@ class InpaintCrop:
             print(f"[InpaintCrop] 裁剪失败: {e}")
             blank = torch.ones((1, 64, 64, 3), dtype=torch.float32)
             m = torch.zeros((1, 64, 64), dtype=torch.float32)
-            return (blank, m, None, 64, 64)
+            return (blank, m, None, 64, 64, m)
+        # 精确原始蒙版：按裁切区 (x,y,w,h) 从全幅原始蒙版截取并缩放到裁切输出尺寸，
+        # 与第 1 口 image 逐像素对齐；不含 mask_grow / mask_blur，供裁切域内的调色、
+        # 导出与拼接直接使用；第 2 口 mask 仍为扩散模型保留柔边容错。
+        # 缩放用双线性而非 NEAREST：roto 羽化是离散阶梯，NEAREST 放大
+        # 会把每级拉成宽台阶，双线性只做重采样、不额外加羽化；同尺寸时恒等无采样。
+        rx, ry, rw, rh = int(crop_info["x"]), int(crop_info["y"]), int(crop_info["w"]), int(crop_info["h"])
+        raw_crop = resize_mask_np(raw[ry:ry + rh, rx:rx + rw], ow, oh, "bilinear")
+        raw_t = torch.from_numpy(raw_crop[None, ...].copy()).to(device=image.device, dtype=torch.float32)
+
         crop_info["blend"] = sb
         crop_info["blend_mode"] = _BLEND_MODE.get(blend_mode, "mask")
-        result = (img_t, mask_t, crop_info, ow, oh)
+        result = (img_t, mask_t, crop_info, ow, oh, raw_t)
         # 按节点 id 存一份固定名源图，前端 executed 被动接收（不再 POST 重跑上游）。
         from .helpers.panel_source import panel_ui
         return panel_ui(image, unique_id, result, out_image=img_t)
@@ -181,30 +190,37 @@ class InpaintStitch:
             },
         }
 
-    RETURN_TYPES = ("IMAGE", "IMAGE")
-    RETURN_NAMES = ("image", "original")
+    RETURN_TYPES = ("IMAGE", "IMAGE", "MASK")
+    RETURN_NAMES = ("image", "original", "mask")
     FUNCTION = "stitch"
     CATEGORY = CATEGORY
 
     def stitch(self, image, crop_info=None, mask=None, softness=-1,
                blend_mode="继承裁剪", color_match="off",
                color_restore=0.0, mask_grow_pct=0):
+        def _blank_mask():
+            if isinstance(image, torch.Tensor) and image.dim() == 4:
+                return torch.zeros((int(image.shape[0]), int(image.shape[1]),
+                                    int(image.shape[2])), dtype=torch.float32,
+                                   device=image.device)
+            return torch.zeros((1, 64, 64), dtype=torch.float32)
         if (not isinstance(crop_info, dict)
                 or not isinstance(crop_info.get("image"), torch.Tensor)
                 or crop_info["image"].dim() != 4
                 or any(k not in crop_info for k in ("x", "y", "w", "h"))):
-            return (image, image)
+            return (image, image, _blank_mask())
         bm = {"继承裁剪": "from crop", "蒙版": "mask", "整块裁剪": "whole crop"}.get(blend_mode, "from crop")
         blend, mode = resolve_seam(crop_info, softness, bm)
         cm = color_match if color_match in ("off", "subtle", "strong") else "off"
         try:
-            result, original = stitch_back(crop_info, image, mask, blend, mode, cm,
-                                           color_restore=color_restore,
-                                           mask_grow_pct=mask_grow_pct)
+            result, original, out_mask = stitch_back(crop_info, image, mask, blend, mode, cm,
+                                                     color_restore=color_restore,
+                                                     mask_grow_pct=mask_grow_pct,
+                                                     return_mask=True)
         except Exception as e:
             print(f"[InpaintStitch] 拼接失败: {e}")
-            return (image, crop_info["image"])
-        return (result, original)
+            return (image, crop_info["image"], _blank_mask())
+        return (result, original, out_mask)
 
 
 NODE_CLASS_MAPPINGS = {"InpaintCrop": InpaintCrop, "InpaintStitch": InpaintStitch}

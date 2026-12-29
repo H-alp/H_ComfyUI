@@ -2,7 +2,6 @@
 // 移植自 Goohaitools-comfyui 的 goohai_any_exists.js
 // （GPL-3.0 衍生作品，保留许可声明；原仓库 LICENSE 见源插件根目录）。
 //
-// HXD 改动（相对原作）：
 //   - 注册名 GoohaiAnyExists -> AnyExists（避免与原插件重复注册）
 //   - 扩展名 goohaitools.any_exists -> HXD.AnyExists
 //   - 全部 gh_ / _gh 前缀 -> hxd_ / _hxd（hidden widget gh_input_type -> hxd_input_type、
@@ -50,7 +49,6 @@ app.registerExtension({
         };
 
         nodeType.prototype._hxdSyncAnyType = function () {
-            // 旧版脚本曾修改 input.name，刷新后 ComfyUI 会按后端定义再补一个
             // “Any”输入。优先保留已连接的插槽，并移除其余重复插槽。
             const aliases = new Set([
                 "Any", "图像", "遮罩", "音频", "视频", "模型", "CLIP", "VAE",

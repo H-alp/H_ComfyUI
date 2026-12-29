@@ -17,10 +17,10 @@ import {
 import {
   sampleBezier, moveBezierHandle, transformBezier, parseBezier,
   hitBezierHandle, fillPolygonPath,
-} from "./hxd_shared/bezier_path.mjs?v=20261227b";
+} from "./hxd_shared/bezier_path.mjs?v=20261229a";
 import {
   rotoFeatherRamp, hxdRotoDrawCurve, createRotoController,
-} from "./hxd_shared/roto_core.mjs?v=20261227b";
+} from "./hxd_shared/roto_core.mjs?v=20261229a";
 import {
   isPanStart, beginPan, panMove, endPan, computeView, wheelZoomAt,
 } from "./hxd_shared/canvas_view.mjs?v=20261227a";
@@ -164,7 +164,6 @@ const WIDGET_REORDER = [3, 4, 5, 6, 7, 8, 0, 1, 2];
 const SIZE_MODE_ENUM = ["保持比例(长边)", "强制尺寸(方形)", "自由(仅取整)"];
 /**
  * @param {Array} values 当前（按新顺序）读到的 widget 值数组
- * @returns {{changed:boolean, values:Array}} changed=true 表示已迁移
  */
 export function migrateLegacyWidgetsValues(values) {
   if (!Array.isArray(values)) return { changed: false, values };
@@ -338,10 +337,7 @@ function cropParams(node) {
   };
 }
 
-/* ---- 样式 ----
-   不注入 .lg-node-widgets 的 grid-template-rows：Nodes 2.0 下 root 挂在覆盖层、
-   closest() 取不到该容器，变量从未赋值 → var() 失效 → Vue 网格行高崩坏，
-   渲染窗口被裁、往下拉只拉开按钮间距。改用 Pixaroma 验证过的 fill 方案。 */
+/* ---- 样式：root 填 widget 行 + inner 铺满，兼容经典与 Nodes 2.0 ---- */
 const CSS = `
 /* root 只填 ComfyUI 给的 widget 行，布局放 inner：ComfyUI 会接管 root 的 display。 */
 .hxd-inpaint-canvas{position:relative;flex:1 1 0;min-height:0;box-sizing:border-box;pointer-events:auto;}
@@ -386,6 +382,22 @@ function injectCSS() {
   if (document.getElementById("hxd-inpaint-canvas-css")) return;
   const s = document.createElement("style");
   s.id = "hxd-inpaint-canvas-css"; s.textContent = CSS; document.head.appendChild(s);
+}
+
+/* ---- 运行前强制落盘 ----
+   编辑停笔后 submit 有防抖；直接点「运行」时后端会读到旧蒙版 PNG。
+   包装公开 app.queuePrompt，提交前把所有 InpaintCrop 画板的待提交蒙版同步写盘。 */
+let queuePromptWrapped = false;
+function wrapQueuePrompt() {
+  if (queuePromptWrapped) return;
+  const orig = app.queuePrompt?.bind(app);
+  if (!orig) return;
+  queuePromptWrapped = true;
+  app.queuePrompt = async function (...args) {
+    const nodes = app.graph?._nodes || [];
+    await Promise.all(nodes.map((n) => n[W]?.flushMask?.()).filter(Boolean));
+    return orig(...args);
+  };
 }
 
 /* ---- 主创建函数 ---- */
@@ -475,7 +487,6 @@ function createPreview(node) {
   ctxHint.className = "hxd-ipc-status";
   ctxHint.textContent = "-1 = 跟随全局（四边等扩）";
   ctxPanel.append(ctxHint);
-  // 展开按钮放在 status 之前，面板插在 bar 与 viewport 之间。
   bar.insertBefore(ctxBtn, status);
   inner.insertBefore(ctxPanel, viewport);
   let ctxExpanded = false;
@@ -513,7 +524,6 @@ function createPreview(node) {
       get() { return !window.LiteGraph?.vueNodesMode; },
     });
   } catch (_) { domWidget.options.canvasOnly = !window.LiteGraph?.vueNodesMode; }
-  // DomWidget.vue 用 computedDisabled 决定整块 DOM 的 pointer-events。1.59 每帧
   // 写入 (widget.disabled || connected)，为 true 则整块画板变 pointer-events:none
   // —— 图能显示但按钮/画板都点不动。Pixaroma keepRowWhenWired 同款 getter 覆盖。
   try {
@@ -555,7 +565,6 @@ function createPreview(node) {
     state.maskCanvas = document.createElement("canvas");
     state.maskCanvas.width = state.iw; state.maskCanvas.height = state.ih;
     state.mctx = state.maskCanvas.getContext("2d", { willReadFrequently: true });
-    // 透明底！黑色不透明会让 source-in 把整张图染红（旧版「默认全红」的根因）。
     // 现在只有画过的地方 alpha>0，红色只出现在笔迹上。
     state.mctx.clearRect(0, 0, state.iw, state.ih);
     state.tintCanvas = document.createElement("canvas");
@@ -1039,7 +1048,6 @@ function createPreview(node) {
       // 异步回来时用户可能已经落笔了，绝不覆盖他的笔迹。
       if (state.disposed || !state.mctx || state.hasDrawn) return;
       // 黑白 mask 统一转成「白色 + 亮度作 alpha」，和透明底画布语义一致；
-      // 旧版黑底不透明 PNG 因此不会再把整张图染红。
       const tmp = document.createElement("canvas");
       tmp.width = state.iw; tmp.height = state.ih;
       const tc = tmp.getContext("2d", { willReadFrequently: true });
@@ -1131,15 +1139,16 @@ function createPreview(node) {
   /* ---- 蒙版同步（固定文件覆盖；只同步磁盘，前端画布绝不重置） ---- */
   function scheduleSubmit() {
     clearTimeout(state.submitTimer);
-    // 停笔才重扫 bbox（全图 getImageData 较贵），框随本次笔迹更新。
     syncCropGuides(true); draw();
     status.textContent = "蒙版绘制中…";
-    state.submitTimer = setTimeout(() => { void submit(); }, SUBMIT_DELAY);
+    state.submitTimer = setTimeout(() => { state.submitTimer = null; void submit(); }, SUBMIT_DELAY);
   }
   async function submit() {
-    if (state.disposed || !state.img || !state.maskCanvas || state.submitting) return;
+    if (state.disposed || !state.img || !state.maskCanvas) return;
+    if (state.submitting) return state.submitPromise;
     state.submitting = true;
-    try {
+    const job = (async () => {
+      try {
       // 导出标准黑白 mask：黑底 + 白色笔迹。透明画布直接存会让部分查看器
       // 看起来「全黑」，合成黑底后与后端 convert("L") 语义完全一致。
       const exp = document.createElement("canvas");
@@ -1163,7 +1172,6 @@ function createPreview(node) {
       const data = await resp.json();
       if (!data?.name) throw new Error("上传返回缺少 name");
       // 文件名固定，后续每一笔只是覆盖同一文件；widget 不变就不触发 graph.change，
-      // 避免上游刷新把画布重建。后端执行时读磁盘上的最新版本即可。
       const value = maskWidgetValue();
       if (state.maskWidget?.value !== value) {
         setWidgetValue(state.maskWidget, node, value);
@@ -1172,11 +1180,26 @@ function createPreview(node) {
       }
       saveHistory();
       if (!state.disposed) status.textContent = `蒙版已同步 · input/${MASK_SUBFOLDER}/${name}（继续绘制会叠加）`;
-    } catch (error) {
-      console.warn("[HXD InpaintCanvas] submit failed", error);
-      if (!state.disposed) status.textContent = "蒙版保存失败：" + (error?.message || error);
-    } finally { state.submitting = false; }
+      } catch (error) {
+        console.warn("[HXD InpaintCanvas] submit failed", error);
+        if (!state.disposed) status.textContent = "蒙版保存失败：" + (error?.message || error);
+      } finally { state.submitting = false; state.submitPromise = null; }
+    })();
+    state.submitPromise = job;
+    return job;
   }
+  /** 运行工作流前强制落盘：编辑停笔后的 700ms 防抖还没触发时，
+      后端会读到旧蒙版 PNG。queuePrompt 包装调用本方法保证同步。 */
+  state.flushMask = async () => {
+    if (state.disposed) return;
+    if (state.submitTimer) {
+      clearTimeout(state.submitTimer);
+      state.submitTimer = null;
+      await submit();
+    } else if (state.submitPromise) {
+      await state.submitPromise;
+    }
+  };
 
   /* ---- 交互 ---- */
   function stagePos(e) {
@@ -1692,6 +1715,7 @@ function createPreview(node) {
   const resizeObserver = new ResizeObserver(() => { if (!state.disposed) fitCanvas(); });
   resizeObserver.observe(viewport); state.resizeObserver = resizeObserver;
   fitCanvas(); scheduleRefresh(state, () => state.refresh());
+  wrapQueuePrompt();
   return state;
 }
 
@@ -1717,9 +1741,7 @@ app.registerExtension({
     // 延后一帧把四边子参数值刷进折叠面板输入框（面板默认收起，展开时也会再刷）。
     const configured = nodeType.prototype.onConfigure;
     nodeType.prototype.onConfigure = function () {
-      // 旧工作流 required 顺序迁移。configure 已把 widgets_values
       // 按「当前顺序」写进 widget.value（旧值错位），这里读前 9 个 required widget
-      // 值，检测并迁移后写回。新工作流 index0 是 context_px 数字，不触发。
       try {
         const reqWidgets = (this.widgets || []).slice(0, 9);
         const cur = reqWidgets.map((w) => w.value);

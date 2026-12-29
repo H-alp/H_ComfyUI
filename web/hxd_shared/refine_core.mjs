@@ -80,7 +80,6 @@ export function hxdCreateActionRow(node, opts = {}) {
   });
   widget.serialize = false;
   widget.computeSize = () => [260, 24];
-  // 支持插到指定 widget 之前（H_Text：text 输入口上边），默认追加末尾兼容其余节点。
   if (opts.beforeWidget && Array.isArray(node.widgets)) {
     const at = node.widgets.indexOf(widget);
     const anchor = node.widgets.findIndex((w) => w.name === opts.beforeWidget);
@@ -458,7 +457,6 @@ export function hxdRefineGridHost(root) {
 /**
  * 公共控件：给任意精修面板挂左右侧栏可调拖柄，写 --hxd-refine-left / --hxd-refine-right。
  * 面板只需在 CSS 里把三列写成 var(--hxd-refine-left, 默认) 5px minmax(0,1fr) 5px var(--hxd-refine-right, 默认)。
- * 返回清理函数（随精修关闭移除拖柄，节点内嵌画板零残留）。
  */
 export function hxdAttachRefineSplitters(root, key, defaults = { left: 180, right: 220 }) {
   const host = hxdRefineGridHost(root);

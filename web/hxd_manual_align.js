@@ -20,7 +20,6 @@ const TGT_COLOR = "#48dcb4";
 const CLICK_PX = 4;
 const NUDGE = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
 // 只让最近交互的画板响应方向键，避免多个 ManualAlign 节点互相抢按键。
-// 注意：不要在任意画板外的 pointerdown 就清空 activeEditor —— 打完点后用户常会
 // 点一下别处（平移视图/看列表），一旦清空方向键就全部失效。清空时机收敛到本
 // 模块焦点真正转移时（见 isActive 与生效按键后的主动认领）。
 let activeEditor = null;
@@ -294,7 +293,6 @@ function createEditor(node) {
   /**
    * 恢复"当前编辑的边"。点数据是持久化的（node.properties.manualAlignStack），
    * 但 activeEdge 只是内存态，载入/刷新后回到 -1，currentPairs() 便永远读到空，
-   * 表现为"旧点看不见，必须重新左右各加一点才出现"。这里优先按当前两帧号匹配
    * 已存边，匹配不到就取最后编辑的一条，并把左右画板翻到该边对应的帧。
    */
   function restoreActiveEdge() {
@@ -488,7 +486,6 @@ function createEditor(node) {
     if (state.disposed) return;
     edgeList.textContent = "";
     const edges = readStack(node).edges;
-    // 注意：这里只做越界钳制，绝不能自动恢复 activeEdge。翻页到"还没有边"的帧对时
     // 我们把 activeEdge 置 -1 表示当前帧对无点；若在这里自动恢复又会把旧边的点显示出来，
     // 造成"切到别帧却还画着上一帧的点"。载入恢复由 initUI / onConfigure / refresh 显式调用。
     if (state.activeEdge >= edges.length) state.activeEdge = edges.length - 1;
@@ -613,7 +610,6 @@ function createEditor(node) {
       pane.mouse = [sx, sy]; pane.hoverInside = true;
       const d = pane.drag;
       if (d && e.pointerId === d.pointerId) {
-        // pointerup 偶尔被 DOM widget / Vue 层吞掉，drag 残留会让画面随鼠标漂移；
         // 没有按住左键时立即解除拖动（"画面慢慢跑没了"的防护）。
         if (e.buttons === 0) pane.drag = null;
         else if (Math.hypot(sx - d.sx, sy - d.sy) > CLICK_PX) {
@@ -739,7 +735,6 @@ function createEditor(node) {
       if (!data.ok) { setStatus(data.message || "自动补点失败"); return; }
       const autoPairs = (data.pairs || []).map(([ref, tgt]) => ({ ref, tgt, auto: true }));
       if (!autoPairs.length) { setStatus("没有可用的自动点"); return; }
-      // 去掉旧的 auto 点，追加新的；手打点保持在前面（硬约束优先）。
       const kept = edges.map((ed, idx) => idx === state.activeEdge
         ? { a: ed.a, b: ed.b, pairs: [...ed.pairs.filter((p) => !p.auto), ...autoPairs] }
         : ed);
@@ -784,7 +779,6 @@ function createEditor(node) {
       renderEdgeList(); renderList(); drawAll();
     }
     // 帧图由 frameEventHandler / refreshFrameImages 管理，
-    // 这里只补一次探测（载入工作流后尚未执行时也能显示已存的帧图）。
     if (!state.frameImgs.length) {
       const found = [];
       for (let i = 0; i < 64; i++) {

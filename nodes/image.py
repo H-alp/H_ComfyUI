@@ -243,7 +243,6 @@ class LoadImagePath:
 
     # 前 5 口保持原位（旧工作流连线零改动），末尾追加 image_group 整包出口。
     # OUTPUT_IS_LIST 逐口生效：只有 image_group 是 list，前 5 口出单张（按 index）。
-    # 实测 execution.merge_result_data([...], obj)：list 口 extend 成整包、普通口 append 单值。
     RETURN_TYPES = ("IMAGE", "MASK", "STRING", "INT", "INT", "IMAGE")
     RETURN_NAMES = ("image", "mask", "filename", "width", "height", "image_group")
     OUTPUT_IS_LIST = (False, False, False, False, False, True)
@@ -282,7 +281,6 @@ class LoadImagePath:
         if not isinstance(path, str) or not path.strip():
             return "请先选择或填写图片路径"
         # 图像组模式（或 multi 本身是未解析的连线输入 None）：path 可能是文件夹/多路径，
-        # 交给 resolve_group_paths 在执行阶段解析，验证阶段保守放行（铁律：连线输入恒 None 不抛不误杀）。
         if multi is None or bool(multi):
             return True
         # 单图模式：保留旧语义，不存在的具体文件明确报错（旧工作流/测试依赖此提示）。
@@ -304,7 +302,6 @@ class LoadImagePath:
             except Exception as e:
                 print("[HXD LoadImagePath] skipped %s: %s" % (p, e))
         if not decoded:
-            # 图像组模式 1.59 铁律：脏输入兜底不抛异常，给最小黑图占位。
             z = torch.zeros((1, 8, 8, 3), dtype=torch.float32)
             zm = torch.zeros((1, 8, 8), dtype=torch.float32)
             imgs, masks, names, widths, heights = [z], [zm], [""], [8], [8]

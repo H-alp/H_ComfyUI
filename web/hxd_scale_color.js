@@ -22,7 +22,6 @@ function toast(text, severity = "info") {
   console.log("[HXD]", text);
 }
 
-// 1.59+ BaseWidget.setValue(value, { node, canvas }) 内部读 canvas.graph_mouse；
 // 只传 { node } 会抛错，且 setValue 内部已调 callback，勿重复调用。
 function setWidgetValue(widget, node, value) {
   if (typeof widget.setValue === "function") {
@@ -191,7 +190,6 @@ function attachCanvasIcons(node) {
     return result;
   };
 
-  // 1.59 的 processWidgetClick 先查 POJO 上的 onPointerDown，命中即消费，
   // 否则落到 TextWidget.onClick 弹输入框。坐标是画布全局坐标。
   widget.onPointerDown = (pointer, target) => {
     const n = target || node;
@@ -215,7 +213,7 @@ function attachCanvasIcons(node) {
 /* ---------------- Nodes 2.0 / Vue DOM 注入 ---------------- */
 const CSS = `
 [data-widget-name="background_color"]{position:relative;}
-/* 给右端两枚按钮留白：1.59 Vue 行的 input 文字同样铺满整行，不给 padding 会被压住。 */
+/* 给右端两枚按钮留白 */
 [data-widget-name="background_color"] input{padding-right:58px;}
 .hxd-scale-color-swatch,.hxd-scale-color-drop{position:absolute;top:50%;transform:translateY(-50%);
   z-index:6;box-sizing:border-box;width:22px;height:18px;padding:0;border:1px solid var(--primary,#0b8ce9);
@@ -282,7 +280,6 @@ function injectVueColorIcons() {
   }, true);
 
   // 值被外部改动（画布取色 / 文本输入）时同步色块显示。
-  // 1.59 的 Vue widget 行是 [data-widget-name="..."] 容器，input 在里面；
   // 从这里向上找行再找色块，避免依赖 input 自身是否带 data-widget-name。
   document.addEventListener("input", (event) => {
     const el = event.target;

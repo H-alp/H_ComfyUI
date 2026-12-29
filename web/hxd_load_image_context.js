@@ -1,7 +1,6 @@
 // HXD Load Image 上下文入口 —— 从 IMAGE 输入端口拉出连线时，
 // 在上下文菜单里补上「H_Load_Image (path)」，可直接创建并连到该输入口。
 //
-// 根因：ComfyUI 的 Comfy.SlotDefaults 扩展会把每个节点按输出类型注册进
 // LiteGraph.slot_types_default_in[type]，但 setDefaults() 用 slice(0,5) 截断，
 // LoadImagePath 输出 IMAGE 但排位靠后，被截掉，所以 IMAGE 输入口拉线菜单里看不到它。
 //

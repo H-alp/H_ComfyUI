@@ -430,7 +430,6 @@ class HQwenPromptOptimizer:
             seed = 0
 
         # CLIP 引擎：接入即关闭内置 GGUF。两套 system/user 文本构造逻辑上面已复用，
-        # 这里只换推理后端（核心 CLIP tokenize/generate/decode），不再解析 GGUF 路径、
         # 不再配对 mmproj、不再走 llama.cpp runtime，故不会与第二个 9B 同时驻留。
         if CLIP模型 is not None:
             raw_text = _clip_text(

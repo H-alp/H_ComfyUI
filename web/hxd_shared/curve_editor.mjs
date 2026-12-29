@@ -499,7 +499,6 @@ export function linkRemove(curves, activeIdx, idx) {
   if (removedX === undefined) return out;
   out[activeIdx] = removePoint(out[activeIdx], idx);
   // 三条曲线共享锚点：删活动点时，另两条曲线的同 x 点也删（非首尾），
-  // 避免某条曲线残留该 x 导致相邻段插值过冲、三者和偏离 1。
   for (let k = 0; k < 3; k++) {
     if (k === activeIdx) continue;
     const pidx = out[k].findIndex((p) => Math.abs(p[0] - removedX) < 1e-5);

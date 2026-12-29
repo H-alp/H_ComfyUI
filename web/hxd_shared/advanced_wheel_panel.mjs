@@ -1,7 +1,6 @@
 // HXD 通用「高级 ▾」色轮面板 —— 给任意节点挂一个折叠按钮 + 一组色轮 DOMWidget。
 // 复用 hxd_shared/color_wheel.mjs 的 createColorWheel；本模块只管：
 //   按钮显隐 + properties 持久化 + onConfigure 同步 + DOMWidget 挂载(高度/surfaces)。
-// 参考 hxd_grade_advanced.js 已验证做法（1.59+ 前端：BaseWidget.hidden 官方 setter、
 // widget hidden 后 _widgetSlotsDirty + setDirtyCanvas 重排重绘、DOMWidget getMinHeight/getMaxHeight）。
 //
 // 纯函数部分（hidden 映射）可离线 node 测试；DOM 部分经 mock DOM 测。
@@ -38,7 +37,6 @@ export function attachAdvancedWheelPanel({ node, panelName, buttonLabel = "高�
     const widget = node.addDOMWidget(name, name, wheel.root, {
       serialize: false,
       surfaces: { canvas: "shown", vueNode: "shown", panel: "never" },
-      // 1.59+ DOMWidget 读 getMinHeight/getMaxHeight；computeLayoutSize 会被忽略导致色轮重叠。
       getMinHeight: () => 146,
       getMaxHeight: () => 220,
     });
@@ -71,7 +69,6 @@ export function attachAdvancedWheelPanel({ node, panelName, buttonLabel = "高�
       sync();
     });
     btn.__hxdPanelBtn = true;
-    // 不要改 btn.name —— ComfyUI 按钮 widget 用 name 作显示文本，改成内部名会显示成
     // "hxd_constant_wheel_panel"。onConfigure 靠 __hxdPanelBtn 标志查找（同 H_Grade）。
   }
 

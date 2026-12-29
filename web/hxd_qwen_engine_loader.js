@@ -1,5 +1,4 @@
 // 共享引擎加载器的 llama-cpp-python 版本提醒、更新与回退按钮。
-// 按钮不进 widgets_values，仅在有新版 / 缺依赖 / 有回退记录时出现。
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 

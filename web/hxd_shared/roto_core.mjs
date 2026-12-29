@@ -5,10 +5,10 @@ import {
   MAX_ANCHORS, curveFeather, hasFeather, setFeather, clearFeather,
   insertBezierPoint, deleteBezierPoint, featherRampPolygons, featherAnchors, sampleBezier,
   hitBezierHandle,
-} from "./bezier_path.mjs?v=20261227b";
+} from "./bezier_path.mjs?v=20261229a";
 
-export const ROTO_FEATHER_STEPS = 16;
-export const ROTO_FEATHER_KEYS = 16;
+export const ROTO_FEATHER_STEPS = 64;
+export const ROTO_FEATHER_KEYS = 64;
 export const ROTO_FEATHER_INIT = 0.01;
 export const ROTO_FEATHER_EXPAND = 1.4;
 export const ROTO_FEATHER_MAX = 0.5;

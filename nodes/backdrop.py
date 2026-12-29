@@ -1,14 +1,14 @@
 # -*- coding: utf-8 -*-
 """H_Backdrop —— 画布背板 / 便签节点（Nuke BackdropNode 风格的轻量实现）。
 
-无输入无输出、不进执行队列：Python 端保持 noop（同 RunTimer），全部视觉与
-交互在 web/hxd_backdrop.js —— 一个可四角拉伸的大色板，顶部写标题、正文
-写多行笔记，可选颜色与字号。节点本体即"托盘"，四角/四边缩放走 1.61 前端
-litegraph 的原生 resize（findContainingCorner → NW/NE/SW/SE），不另做命中。
+无输入无输出、不进执行队列：Python 端保持 noop，全部视觉与交互在
+web/hxd_backdrop.js —— 一个可四角拉伸的大色板，顶部写标题、正文写多行笔记，
+可选颜色与字号。四角/四边缩放走 litegraph 原生 resize
+（findContainingCorner → NW/NE/SW/SE）。
 
 状态载体：一个隐藏的 STRING widget（state）存 JSON，随工作流 widgets_values
 序列化；前端 DOM 面板读写它并镜像到 node.properties，onConfigure 延后回读。
-后端 parse 仅做兜底校验，绝不抛异常（1.59 验证阶段可能传 None）。
+后端 parse 仅做兜底校验，绝不抛异常。
 """
 import json
 
@@ -18,7 +18,6 @@ _DEFAULTS = {
     "title": "",
     "note": "",
     "color": "",
-    # 标题栏 / 背景色与透明度（前端面板写入，随工作流保存；color 为旧版兼容字段）
     "titleColor": "#4a4a4e",
     "bodyColor": "#242629",
     "titleAlpha": 0.92,
@@ -39,8 +38,7 @@ _TEXT_STYLES = ("plain", "outline", "shaded")
 def parse_state(raw):
     """把 STRING widget 的状态 JSON 规范成 dict；None/脏数据全部回退默认。
 
-    绝不抛异常：1.59/1.61 验证阶段隐藏输入可能传 None，抛异常会被吞成 NaN
-    使全图缓存永久失效（项目铁律）。
+    绝不抛异常：隐藏输入可能传 None，抛异常会被吞成 NaN 使全图缓存失效。
     """
     out = dict(_DEFAULTS)
     if not isinstance(raw, str) or not raw.strip():

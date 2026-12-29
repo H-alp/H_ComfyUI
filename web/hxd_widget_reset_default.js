@@ -1,7 +1,6 @@
 // 全局交互增强：按住 Ctrl（Mac 为 Command）+ 鼠标左键点击/拖动任意数值或下拉参数 → 恢复该参数默认值。
 //
 // 触发：Ctrl/Meta + 左键按下 widget（点击或按住拖动都一样，按下瞬间即写回默认值）。
-// 效果：写回节点定义声明的 default（COMBO 无 default 时取第一项），并吞掉本次指针事件，
 //       阻止 ComfyUI 默认的「Ctrl+drag 多选」和数值拖动改值。
 // 范围：所有节点类型（含第三方、ComfyUI 原生），仅 INT / FLOAT / COMBO；
 //       BOOLEAN、STRING、DOM widget 不碰（色轮等由节点自己注册 DOM 重置钩子）。
@@ -11,7 +10,6 @@
 //    NodeWidgets.handleWidgetPointerEvent 不调用 forwardEventToCanvas），所以 widget.onPointerDown
 //    根本不会被调用；而且 Vue 的 DOM 行高与 canvas 内部 last_y 不一致，
 //    若在 document 捕获阶段用 canvas.convertEventToCanvasOffset + getWidgetOnPos 反查坐标，
-//    会命中相邻参数 —— 已确认的误触根因。
 //    正解：从 e.target 的 DOM  ancestors 直接取标识 —— `.widget-item` 行内
 //    `input[placeholder]` 就是 widget.name，祖先 `[data-node-id]` 就是 nodeId，按名精确命中。
 // 2) 经典 canvas：widget 画在 canvas 上，无 DOM；事件走 processWidgetClick → widget.onPointerDown，
@@ -136,13 +134,11 @@ export function registerDomResetHook(hook) {
 /**
  * 从 Vue 节点 DOM 精确解析 { widgetName, label, nodeId }。返回 null 表示不在 widget 行内。
  *
- * 前端 Nodes 2.0 实测 DOM（1.55.18 / 1.62 均带 data-* 语义属性）：
  *   div[data-node-id][data-node-type].lg-node
  *     └ div[data-testid=node-widgets]
  *         └ div[data-testid=node-widget][data-widget-name=whitepoint][data-widget-type=number]
  *             └ div[data-testid=widget-number-row][data-part=widget-number]
  * 【主路径】data-widget-name 直接就是 widget.name，data-node-id 就是 nodeId —— 精确、稳定、不碰坐标。
- *【兜底路径】旧版自由布局（.widget-item + EditableText）：用 label 文本反查。
  */
 export function resolveVueWidgetTarget(target) {
   if (!(target instanceof Element)) return null;
@@ -155,7 +151,6 @@ export function resolveVueWidgetTarget(target) {
   const widgetName = wEl?.getAttribute("data-widget-name") || null;
   if (widgetName) return { widgetName, label: null, nodeId };
 
-  // 兜底：旧版 .widget-item 结构，取标签文本（widget.label || widget.name）反查。
   const row = target.closest(".widget-item, [data-testid=node-widget]");
   if (!row) return null;
   let label = null;
@@ -229,7 +224,6 @@ function onGlobalPointerDown(e) {
     return;
   }
 
-  // (1) 兼容旧版：节点自行注册的 DOM 钩子（按自己的标记精确命中）。
   for (const hook of domHooks) {
     try {
       if (hook(e, e.target)) {

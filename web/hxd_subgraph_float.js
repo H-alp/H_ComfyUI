@@ -119,8 +119,6 @@ function findNodeByDomId(domId) {
   return nodes.find((n) => String(n.id) === tail) || null;
 }
 
-// LiteGraph 新版把 LGraphCanvas.active_canvas 设为只读 getter（setter 已弃用为空操作），
-// 构造画布时直接把静态字段 _activeCanvas 写成 this。旧版没有 _activeCanvas，可直接写 active_canvas。
 function getLitegraphActive(Ctor) {
   if (!Ctor) return undefined;
   try { return Ctor._activeCanvas !== undefined ? Ctor._activeCanvas : Ctor.active_canvas; } catch (_e) { return undefined; }
@@ -522,11 +520,8 @@ function unpatchIoNodeMenus(patched) {
 
 let _searchRestore = null;  // 打开新版搜索时暂存的上下文还原钩子
 
-// 浮窗内「添加节点…」优先复用 ComfyUI 主画布的新版 Vue 搜索框（NodeSearchBoxPopover）。
-// 官方新版搜索监听 document 的 litegraph:canvas/empty-double-click 事件，选中节点时
 // useLitegraphService().addNodeOnGraph 依据 workflow.activeSubgraph 决定落到哪张图；
 // 所以搜索期间临时把 activeSubgraph 指向浮窗子图，关闭后还原导航栈、视口缓存与主画布视口。
-// 若用户把 Comfy.NodeSearchBoxImpl 设成 litegraph (legacy) 或新版组件不可用，则回退经典搜索。
 function showFloatNewSearch(c, event, fallback) {
   const doc = globalThis.document;
   const pinia = doc?.querySelector?.("#vue-app")?.__vue_app__?.config?.globalProperties?.$pinia;
@@ -543,7 +538,6 @@ function showFloatNewSearch(c, event, fallback) {
   const vpCache = nav?.viewportCache instanceof Map ? new Map(nav.viewportCache) : null;
   const ds = main?.ds ? { scale: main.ds.scale, offset: [...(main.ds.offset || [0, 0])] } : null;
 
-  // 新版搜索以 originalEvent.canvasX/Y 作为新节点落点，这里给浮窗内的画布坐标
   const rect = c.canvas?.getBoundingClientRect?.();
   let cx = event?.canvasX, cy = event?.canvasY;
   if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
@@ -1387,7 +1381,6 @@ function openFloat(node, domEl) {
 
 app.registerExtension({
   name: "HXD.SubgraphFloat",
-  // 打开其他工作流 / 新建空白图前先收起浮窗，避免旧图的浮窗残留到新工作流上
   beforeLoadGraph() { closeFloat(); },
   async setup() {
     injectCSS();

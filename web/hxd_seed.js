@@ -4,9 +4,6 @@
 // （-1 每次随机 / -2 上次 +1 / -3 上次 -1），并把真实值写回 API prompt 的
 // inputs 与 workflow.widgets_values，让 PNG metadata 和重跑都拿到同一个值。
 //
-// HXD 改动：上游依赖 rgthree 的 base_node.js（全局覆写 registerNodeType，
-// 项目明令禁引）与自定义事件总线的写法全部去掉；改为在 api.queuePrompt 上
-// 挂钩（1.59 唯一稳定入口，已核对前端 bundle：queuePrompt(number, {output,
 // workflow}, options)），对当前工作流里所有 SeedHXD 节点统一注入。
 //
 // 许可证：MIT License, Copyright (c) 2023 Regis Gaughan, III (rgthree)
@@ -32,7 +29,7 @@ function generateRandomSeed() {
     return seed;
 }
 
-/** 收集所有图（含 1.59 子图）里的 SeedHXD 节点实例。 */
+/** 收集所有图（含子图）里的 SeedHXD 节点实例。 */
 function collectSeedNodes() {
     const out = [];
     const seen = new Set();

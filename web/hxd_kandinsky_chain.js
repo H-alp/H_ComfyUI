@@ -43,7 +43,7 @@ export const KANDINSKY_CHAINS = {
 };
 
 /* 纯函数：解析建链锚点（=创建瞬间鼠标在画布上的位置）。
-   与 T8 一致：ComfyUI 新版在 onNodeCreated 之后才设 node.pos，同步读
+   ComfyUI 在 onNodeCreated 之后才设 node.pos，同步读
    trigger.pos 往往是 [0,0]，graph_mouse 才是定位坐标。优先已设置的 pos。 */
 export function resolveAnchorPos(trigger, canvas) {
   const usable = (p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) && (p[0] !== 0 || p[1] !== 0);

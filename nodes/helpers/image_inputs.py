@@ -4,9 +4,9 @@
 ComfyUI 的 INPUT_IS_LIST=True 节点一次收到整包 list（上游 OUTPUT_IS_LIST
 不会被展开成逐项调用），每个参数都变成 list。本模块把「不同尺寸图片列表」
 与「同尺寸 batch 张量」两种形态统一还原成逐帧 4D 张量列表，供全景节点
-直接消费 Pixaroma 的 Load Images from Folder 输出——不再需要 padding 黑布。
+直接消费 Pixaroma 的 Load Images from Folder 输出，无需 padding 黑布。
 
-铁律：脏输入一律跳过、不抛异常（1.59）；返回 [] 由调用方兜底。
+脏输入一律跳过、不抛异常；返回 [] 由调用方兜底。
 """
 import torch
 

@@ -3,7 +3,6 @@
 // Copyright (C) kijai / ComfyUI-KJNodes contributors。许可证全文见
 // licenses/ComfyUI-KJNodes-LICENSE.txt。
 //
-// HXD 改动（相对原作）：
 //   - 独立单文件，只服务 ImageConcatMultiHXD（原作按 nodeData.category 全量 switch）；
 //   - 不引 KJNodes 的 utility.js / window.comfyAPI，直接 import ../../scripts/app.js；
 //   - 只保留 setupDynamicInputs 相关逻辑，不移植原文件里的十余种其他节点扩展；

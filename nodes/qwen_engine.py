@@ -28,7 +28,7 @@ def _infer_series(model_path):
     """从 GGUF 文件名推断系列；匹配不到返回 None（由调用方明确报错，不静默默认）。
 
     顺序关键：qwen3.5 / qwen2.5 必须在 qwen3 之前判断，否则 "Qwen3.5-..." 会先命中
-    "qwen3" 被误判成 Qwen3-VL。实测命中：Qwen3.5-4B-... / Qwen3-VL-8B-...。
+    "qwen3" 被误判成 Qwen3-VL。
     """
     name = os.path.basename(model_path or "").lower()
     if not name:

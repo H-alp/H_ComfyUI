@@ -4,14 +4,12 @@
 # 与前端包 WidgetImageCompare.vue / useImageCompareImages.ts（GPL-3.0 衍生作品）。
 # 原作版权归 ComfyUI 贡献者所有；许可证全文见 licenses/ComfyUI-LICENSE.txt。
 #
-# 相对原作的改动：
 #   1. V3 io.ComfyNode -> V1 schema（本插件统一 V1 映射，且 V3 entrypoint 在
 #      已有 V1 mapping 时会被 ComfyUI 忽略）；
 #   2. 注册名 ImageCompare -> ImageCompareHXD（官方核心节点仍在加载，同名冲突）；
 #   3. 菜单 image -> ⚙️ HXD/🖼️ Image，显示名 Compare Images (HXD)；
 #   4. 新增 A / B 两个 IMAGE 输出口，原样透传输入张量（官方节点无输出口）；
 #   5. ui key a_images/b_images -> hxd_compare.{a_images,b_images}；
-#   6. 前端由 Vue widget 改为自绘 DOM widget（web/hxd_image_compare.js），
 #      仍保留官方的 clip-path 叠加 + 鼠标位置驱动滑杆交互。
 """官方图像对比节点的 V1 移植：两图叠加滑杆对比，并把 A/B 原样输出。"""
 
@@ -86,7 +84,6 @@ class ImageCompareHXD:
         # execution.get_output_from_returns() 会把每个 ui 值再展开一层：
         #   ui = {k: [y for x in uis for y in x[k]] ...}
         # 所以这里必须回传 dict 列表；直接回传嵌套 dict 会被折叠成
-        # ["a_images", "b_images"]，前端拿不到任何图片引用（已实测）。
         return {
             "ui": {"hxd_compare": [result]},
             "result": (output_a, output_b),

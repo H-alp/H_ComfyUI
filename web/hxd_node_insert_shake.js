@@ -4,11 +4,9 @@
 // Copyright (C) kijai / ComfyUI-KJNodes contributors。GPL-3.0 衍生作品，
 // 许可证全文见 licenses/ComfyUI-KJNodes-LICENSE.txt。
 //
-// HXD 改动（相对原作）：
 //   - 合并为单文件，共用 pointer 状态与内联 utility（不引 KJNodes 的 utility.js / window.comfyAPI）；
 //   - 直接 import ../../scripts/app.js；
 //   - 扩展名/设置 id/命令 id/快捷键命令全部加 HXD. 前缀，避免与将来安装的 KJNodes 冲突；
-//   - 激活键改为可配置修饰键（默认 Ctrl，兼容 Mac Command），不再占用 ComfyUI 键位绑定，
 //     避免与把 D 绑给 bypass 等自定义键位冲突；
 //   - 默认值：Node Insert = hotkey（按住 Ctrl），Shake = 关闭（需设置开启）。
 import { app } from "../../scripts/app.js";
@@ -297,8 +295,7 @@ function clearShakeState() {
 }
 
 // ——— 激活键：可配置修饰键（默认 Ctrl，Mac 上 Command 同效）———
-// 不再占用 ComfyUI 键位绑定系统：用户常把 D 等字母键绑给 bypass 等操作，
-// 走键位绑定会冲突。这里直接监听原生 keydown/keyup 的修饰键状态。
+// 直接监听原生 keydown/keyup 修饰键状态，避开 ComfyUI 字母键位绑定冲突。
 function activationChoice() {
   return app.ui.settings?.getSettingValue?.("HXD.nodeInsertKey") ?? "ctrl";
 }

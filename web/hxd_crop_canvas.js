@@ -104,7 +104,6 @@ function systemAccent() {
     return /^#[0-9a-fA-F]{3,8}$/.test(v) ? v : "#0b8ce9";
   } catch (_) { return "#0b8ce9"; }
 }
-// 1.59 的 setValue(value,{e,node,canvas}) 内部读 canvas.graph_mouse；只传 {node} 会抛错。
 function setWidgetValue(widget, node, value) {
   if (typeof widget.setValue === "function") {
     const canvas = app.canvas || undefined;
@@ -183,10 +182,7 @@ function loaderInfo(node) {
   return null;
 }
 async function loaderFor(node) { return loaderInfo(node)?.url || null; }
-/* ---- 样式 ----
-   不注入 .lg-node-widgets 的 grid-template-rows：Nodes 2.0 下 root 挂在覆盖层、
-   closest() 取不到该容器，变量从未赋值 → var() 失效 → Vue 网格行高崩坏，
-   渲染窗口被裁。改用 Pixaroma 验证过的 fill 方案（root 填行 + 固定行高）。 */
+/* ---- 样式：root 填 widget 行 + 固定行高，兼容经典与 Nodes 2.0 ---- */
 const CSS = `
 .hxd-crop-canvas{font-family:system-ui,sans-serif;color:#ddd;}
 .hxd-crop-bar{display:flex;flex-wrap:wrap;gap:3px;align-items:center;padding:3px 0;flex:0 0 auto;}
@@ -273,7 +269,6 @@ function createPreview(node) {
       get() { return !window.LiteGraph?.vueNodesMode; },
     });
   } catch (_) { widget.options.canvasOnly = !window.LiteGraph?.vueNodesMode; }
-  // DomWidget.vue 用 computedDisabled 决定整块 DOM 的 pointer-events。1.59 每帧
   // 写入 (widget.disabled || connected)，为 true 则整块画板变 pointer-events:none。
   // Pixaroma keepRowWhenWired 同款 getter 覆盖，保证画板可交互。
   try {
@@ -755,7 +750,6 @@ function createPreview(node) {
       const snap = syncedSnap(state.multiple, state.snap);
       if (snap !== state.snap) { state.snap = snap; markPills(snapBtns, snap); applySnap(); }
     }
-    // 旧工作流遗留 size_mode=force 挂钩 1:1 比例；其余模式不动比例
     if (name === "size_mode") {
       const ratio = forceRatio(state.sizeMode);
       if (ratio && ratio !== state.ratio) {
@@ -773,7 +767,6 @@ function createPreview(node) {
     if (["size_mode", "target", "multiple"].includes(name)) onSizeParamChange(name);
     return result;
   };
-  // ComfyUI 1.59 / Nodes 2.0 面板改参数走 widget.callback 而非 node.onWidgetChanged；
   // 与 InpaintCrop 的 GUIDE_WIDGETS 同款链式包装，保证最终尺寸实时刷新。
   const SIZE_WIDGETS = new Set(["size_mode", "target", "multiple"]);
   const guideHooks = [];

@@ -39,7 +39,6 @@ export function toast(text, severity = "info") {
   console.log("[HXD]", text);
 }
 
-// 1.59+ BaseWidget.setValue(value, { node, canvas }) 内部读 canvas.graph_mouse；
 // 只传 { node } 会抛错，且 setValue 内部已调 callback，勿重复调用。
 export function setWidgetValue(widget, node, value) {
   if (typeof widget.setValue === "function") {

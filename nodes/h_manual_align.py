@@ -9,7 +9,7 @@
 借鉴 ComfyUI-Pixaroma 的 LayoutBoxes（MIT 衍生，见 licenses/）。图源只被动接收，
 绝不 POST 重跑上游（见 web/hxd_shared/panel_source.mjs）。
 
-铁律：连线输入恒 None / 脏状态一律兜底不抛异常，避免 NaN 触发全图重跑。
+连线输入恒 None / 脏状态一律兜底不抛异常，避免 NaN 触发全图重跑。
 """
 import json
 import math
@@ -423,7 +423,7 @@ class HManualAlign(io.ComfyNode):
             return result, None
 
     def run(self, images=None, PointsState=None, unique_id=None, reference_index=1):
-        """离线测试 / 兼容入口，签名与旧版一致。"""
+        """单图入口的兼容封装。"""
         return self._run_core(images, PointsState, unique_id, reference_index)[0]
 
     @classmethod

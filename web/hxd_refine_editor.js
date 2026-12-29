@@ -234,7 +234,6 @@ function closeActive() {
   const a = _active;
   _active = null;
   try { a?.close?.(); } catch (_) {}
-  // 兜底清理：即使上一次打开中途异常未写入 _active，X / Esc 也必须能关掉残留 overlay。
   const stray = document.getElementById("hxd-refine-overlay");
   if (stray) {
     try { stray.__hxdClose?.(); } catch (_) {}
@@ -893,7 +892,6 @@ function createTransformPreview(node, main, ov, getFormSync) {
       textImg = im;
       pendingSync = false;
       // 打开时的磁盘文字层是「上次执行」的真实输出，未知对应参数签名；
-      // 本次重跑若参数有变会通过 executed 覆盖它（seq 防乱序）。
       lastRenderedSig = boot ? null : paramSig();
       draw();
     };

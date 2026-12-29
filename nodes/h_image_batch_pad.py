@@ -120,7 +120,6 @@ class HImageBatchPad(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         # 官方 BatchImagesNode 用 TemplatePrefix(prefix="image") -> image0..image49；
-        # 这里用 TemplateNames 保持项目既有的 image_1..image_50 命名习惯。
         template = io.Autogrow.TemplateNames(
             io.Image.Input("image", tooltip="单张图；连入 image_2 后前端自动露出 image_3"),
             names=["image_%d" % i for i in range(1, 51)],

@@ -4,12 +4,10 @@
 // MIT License · Copyright (c) 2023 Regis Gaughan, III (rgthree)
 // 本文件为 rgthree-comfy 的衍生作品，保留原 MIT 许可声明（源插件根目录 LICENSE）。
 //
-// HXD 改动（相对原作）：
 //   - 注册名 Any Switch (rgthree) -> AnySwitch，扩展名 rgthree.AnySwitch -> HXD.AnySwitch
 //   - 独立单文件：内联 debounce / 移除尾部空输入 / 沿连线找类型 / 连接布局切换，
 //     不引入 rgthree 的 base_node.js 全局 LiteGraph.registerNodeType 覆写
 //   - import 路径 ../../scripts/app.js（web/ 根目录层级）
-//   - 节点构造改为 onNodeCreated 补 5 个空输入（不再继承 RgthreeBaseServerNode）
 //
 import { app } from "../../scripts/app.js";
 
@@ -163,7 +161,6 @@ app.registerExtension({
     nodeType.prototype.onConnectionsChange = function () {
       origConnections?.apply(this, arguments);
       this._hxdStabilizeBound = this._hxdStabilizeBound || (() => this._hxdStabilize?.());
-      // 内联 debounce 自身即按 fn 引用调度（返回 void），不要再像 lodash 那样追加 ()，
       // 否则 undefined() 抛 TypeError 并中断工作流加载。
       debounce(this._hxdStabilizeBound);
     };

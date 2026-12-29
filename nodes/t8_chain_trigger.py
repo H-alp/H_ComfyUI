@@ -40,7 +40,6 @@ class _T8ChainTrigger:
     @staticmethod
     def trigger():
         # 正常路径下前端已移除本节点，执行不到这里；
-        # 前端未加载时残留也只返回空，不影响工作流。
         return ()
 
 
